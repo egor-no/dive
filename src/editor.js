@@ -1,4 +1,4 @@
-import { STYLES, validateWorkout, parseTime, formatCentiseconds } from './domain.js';
+import { STYLES, validateWorkout, parseTime, formatCentiseconds, copyExercise } from './domain.js';
 import { resultsEditorHTML, mountResultsEditor, discardHTML, protectEditor } from './results-editor.js';
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -32,7 +32,7 @@ export function blockNeedsDeleteConfirmation(fields, automaticTitle, hasFilledEx
     [fields.restBetweenCs, fields.restAfterCs].some(hasValue);
 }
 const circleLabel = n => `${n} ${n % 10 === 1 && n % 100 !== 11 ? 'круг' : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? 'круга' : 'кругов'}`;
-const tools = type => `<div class="compact-tools"><button type="button" class="icon-button" data-edit="${type}-up" aria-label="${type === 'block' ? 'Блок' : 'Упражнение'} выше">↑</button><button type="button" class="icon-button" data-edit="${type}-down" aria-label="${type === 'block' ? 'Блок' : 'Упражнение'} ниже">↓</button><button type="button" class="icon-button" data-edit="${type}-remove" aria-label="Удалить ${type === 'block' ? 'блок' : 'упражнение'}">×</button></div>`;
+const tools = type => `<div class="compact-tools">${type === 'exercise' ? '<button type="button" class="text-link exercise-duplicate-button" data-edit="exercise-duplicate" aria-label="Дублировать упражнение">Дублировать</button>' : ''}<button type="button" class="icon-button" data-edit="${type}-up" aria-label="${type === 'block' ? 'Блок' : 'Упражнение'} выше">↑</button><button type="button" class="icon-button" data-edit="${type}-down" aria-label="${type === 'block' ? 'Блок' : 'Упражнение'} ниже">↓</button><button type="button" class="icon-button" data-edit="${type}-remove" aria-label="Удалить ${type === 'block' ? 'блок' : 'упражнение'}">×</button></div>`;
 function exerciseHTML(e, rounds) {
   return `<details class="exercise-editor compact-exercise" data-id="${esc(e.id)}" ${e.distance === null ? 'open' : ''}><summary><span class="exercise-caption"></span><span class="exercise-description-caption"></span><span class="exercise-result-caption"></span></summary><div class="editor-body">
     <div class="exercise-main-fields">${field('exercise-distance', 'Дистанция, м', e.distance ?? '', 'type="number" min="1" max="100000" step="1" inputmode="numeric"')}
@@ -143,6 +143,24 @@ export function mountEditor(w, { today, onSave, onDiscard, persisted = false }) 
       input.dispatchEvent(new Event('input', { bubbles: true }));
       input.focus({ preventScroll: true });
       input.setSelectionRange(input.value.length, input.value.length);
+    } else if (action === 'exercise-duplicate') {
+      const source = button.closest('.exercise-editor');
+      const exercise = copyExercise({
+        distance: num(source, 'exercise-distance'), style: val(source, 'exercise-style'),
+        technique: val(source, 'exercise-technique'), description: val(source, 'exercise-description'),
+        plannedTimeCs: null, restAfterCs: null,
+        resultMode: resultEditors.get(source.dataset.id).getDraft().mode,
+      });
+      const rounds = Number(b.dataset.rounds);
+      source.insertAdjacentHTML('afterend', exerciseHTML(exercise, rounds));
+      const card = source.nextElementSibling;
+      // Retain unfinished plan input verbatim; validation still happens on save.
+      for (const name of ['exercise-planned', 'exercise-rest']) {
+        card.querySelector(`[name="${name}"]`).value = val(source, name);
+      }
+      mountExercise(card, exercise, rounds);
+      card.classList.add('exercise-duplicate');
+      update(); reveal(card);
     } else if (action === 'add-exercise') {
       const items = b.querySelector('.block-exercises');
       for (const e of items.children) if (num(e, 'exercise-distance') > 0) e.open = false;

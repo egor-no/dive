@@ -217,14 +217,18 @@ export function migrateLegacyWorkout(input, today = dateKey()) {
     }] : [],
   }, today);
 }
+export function copyExercise(source, { createId = () => crypto.randomUUID() } = {}) {
+  return { id: createId(), distance: source.distance, style: source.style, technique: source.technique,
+    description: source.description, plannedTimeCs: source.plannedTimeCs, restAfterCs: source.restAfterCs,
+    resultMode: source.resultMode, results: [] };
+}
 export function copyWorkout(source, { today = dateKey(), createId = () => crypto.randomUUID(), now = new Date().toISOString() } = {}) {
   return {
     id: createId(), date: today, title: source.title, comment: '', createdAt: now,
     status: 'COMPLETED', distance: source.blocks.length ? null : source.distance, durationCs: null, style: source.style,
     blocks: source.blocks.map(block => ({
       id: createId(), title: block.title, rounds: block.rounds, restBetweenCs: block.restBetweenCs, restAfterCs: block.restAfterCs,
-      exercises: block.exercises.map(e => ({ id: createId(), distance: e.distance, style: e.style, technique: e.technique,
-        description: e.description, plannedTimeCs: e.plannedTimeCs, restAfterCs: e.restAfterCs, resultMode: e.resultMode, results: [] })),
+      exercises: block.exercises.map(e => copyExercise(e, { createId })),
     })),
   };
 }

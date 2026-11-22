@@ -61,11 +61,19 @@ body {
 .field input,.field select,.field textarea,.search-box,.diary-inputs select,.result-cell input,.result-mode-label select { background:var(--white); border-color:var(--line); border-radius:4px; color:var(--ink); }
 .block-editor { background:#ECEDE3; border-color:var(--line); border-radius:5px; }
 .exercise-editor,.block-exercises .exercise-editor { background:var(--white); border-radius:4px; }
+.exercise-editor .compact-tools { align-items:center; flex-wrap:wrap; }
+.exercise-duplicate-button { min-height:32px; padding:4px 8px; margin-right:auto; }
+.exercise-editor.exercise-duplicate { animation:exercise-duplicate-reveal 1.5s ease-out; }
+@keyframes exercise-duplicate-reveal {
+  from { background:var(--blue-light); box-shadow:inset 3px 0 var(--coral); }
+  to { background:var(--white); box-shadow:inset 0 0 transparent; }
+}
 .technique-field { min-width:0; }
 .technique-presets { display:flex; flex-wrap:wrap; gap:6px; margin-top:7px; }
 .technique-presets button { min-height:32px; max-width:100%; padding:6px 9px; border:1px solid var(--line); border-radius:3px; background:var(--paper); color:var(--ink); font-size:11px; line-height:1.4; text-align:left; overflow-wrap:anywhere; }
 .technique-presets button:hover { background:var(--blue-light); border-color:var(--slate); }
 @media(max-width:760px) {
+  .exercise-duplicate-button { min-height:44px; }
   .technique-presets button { min-height:44px; padding:9px 11px; }
 }
 .segmented { background:#E0E2D8; border-radius:4px; }
