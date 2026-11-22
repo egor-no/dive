@@ -42,7 +42,7 @@ export function savedRecordNotices(before, after, savedId, today = dateKey()) {
     const exercise = exercises.get(best.exerciseId);
     // Editing/replacing a filled slot or converting existing results is not a new swim.
     if (oldExercise?.results.length && (oldExercise.resultMode !== exercise.resultMode
-      || recordKey(oldExercise) !== key || oldExercise.results.some(result => result.round === best.round))) return [];
+      || recordKey(oldExercise) !== key || oldExercise.results.some(result => result.round === best.round && (result.repeat ?? null) === (best.repeat ?? null)))) return [];
     const prior = previous.get(key);
     if (prior && best.timeCs >= prior.timeCs) return [];
     return [{ ...best, kind: prior ? 'record' : 'first', previousTimeCs: prior?.timeCs ?? null,

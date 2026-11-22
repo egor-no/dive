@@ -47,7 +47,7 @@ export function favoriteDistances(selected) {
         if (!groups.has(key)) groups.set(key, { key, distance: exercise.distance, style: exercise.style,
           technique: techniqueKey(exercise.technique || ''), count: 0, totalDistance: 0 });
         const group = groups.get(key);
-        group.count += block.rounds;
+        group.count += block.rounds * (exercise.repeats ?? 1);
         // Use the same distance rule as workout totals, regardless of recorded times.
         group.totalDistance += blockDistance({ rounds: block.rounds, exercises: [exercise] });
       }

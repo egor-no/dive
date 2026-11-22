@@ -9,8 +9,8 @@ import {
   copyWorkout, templateWorkouts,
 } from '../src/domain.js';
 const TODAY = '2026-10-21';
-const result = (timeCs = 10837, round = 1, id = 'r1') => ({ id, round, timeCs });
-const exercise = (changes = {}) => ({ id: 'e1', distance: 100, style: 'freestyle', technique: '', description: '', plannedTimeCs: null, restAfterCs: null, resultMode: 'rounds', results: [], ...changes });
+const result = (timeCs = 10837, round = 1, id = 'r1') => ({ id, round, repeat: null, timeCs });
+const exercise = (changes = {}) => ({ id: 'e1', distance: 100, repeats: 1, style: 'freestyle', technique: '', description: '', plannedTimeCs: null, restAfterCs: null, resultMode: 'rounds', results: [], ...changes });
 const block = (changes = {}) => ({ id: 'b1', title: 'Техника', rounds: 1, exercises: [exercise()], restBetweenCs: null, restAfterCs: null, ...changes });
 const training = (changes = {}) => ({ id: 'w1', date: '2026-10-01', title: 'Тренировка', status: 'COMPLETED', blocks: [], distance: null, durationCs: null, style: '', comment: '', createdAt: '2026-10-01T08:00:00Z', ...changes });
 const oldExercise = (changes = {}) => ({ id: 'e1', distance: 100, style: 'freestyle', description: 'Техника', timed: false, result: null, duration: null, ...changes });
@@ -225,19 +225,19 @@ test('v1 regular and timed records preserve semantics without inventing duration
   assert.equal(totalDuration(timed), null); assert.equal(personalBests([timed])[0].timeCs, 10800);
   assert.equal(summary([timed], TODAY).total, 1);
 });
-test('v1, v2 and v3 backups round trip through validated v3 export', () => {
+test('v1, v2 and v3 backups round trip through validated v4 export', () => {
   for (const [version, entry] of [[1, legacy()], [2, oldTraining({ exercises: [oldExercise()] })], [3, example()]]) {
     const source = JSON.stringify({ version, workouts: [entry] });
     const parsed = parseBackup(source, TODAY);
     const exported = backupJSON(parsed);
-    assert.equal(JSON.parse(exported).version, 3);
+    assert.equal(JSON.parse(exported).version, 4);
     assert.deepEqual(parseBackup(exported, TODAY), parsed);
     assert.equal(JSON.parse(source).version, version);
   }
   assert.deepEqual(parseBackup(backupJSON([]), TODAY), []);
 });
 test('invalid backups fail as a whole, including nested duplicates and old corrupt data', () => {
-  for (const raw of ['{bad', 'null', '[]', '{}', '{"version":4,"workouts":[]}', '{"version":3,"workouts":{}}']) assert.throws(() => parseBackup(raw, TODAY));
+  for (const raw of ['{bad', 'null', '[]', '{}', '{"version":5,"workouts":[]}', '{"version":3,"workouts":{}}']) assert.throws(() => parseBackup(raw, TODAY));
   assert.throws(() => parseBackup(backupJSON([training(), training()]), TODAY), /повторяется/);
   assert.throws(() => parseBackup(backupJSON([training(), training({ id: 'bad', blocks: [block({ rounds: 0 })] })]), TODAY), /Запись 2/);
   assert.throws(() => parseBackup(JSON.stringify({ version: 2, workouts: [oldTraining({ exercises: [oldExercise({ distance: -1 })] })] }), TODAY));

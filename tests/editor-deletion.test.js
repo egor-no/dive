@@ -34,7 +34,7 @@ test('results on any page and both result modes require confirmation without val
     { mode: 'rounds', entries: [{ round: 33, value: '47.89' }] },
     { mode: 'rounds', entries: [{ round: 1, value: 'invalid' }] },
     { mode: 'best', entries: [{ round: null, value: '48,5' }] },
-    { mode: 'best', entries: [] },
+    { mode: 'each', entries: [] },
   ]) {
     const before = structuredClone(draft);
     assert.equal(exerciseNeedsDeleteConfirmation(empty, draft), true);

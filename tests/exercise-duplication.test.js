@@ -6,7 +6,7 @@ import { resultDraft, resultPage, withExerciseResults } from '../src/results-edi
 
 const TODAY = '2026-11-19';
 const sourceExercise = (resultMode = 'rounds') => ({
-  id: 'original', distance: 100, style: 'freestyle', technique: 'Руками с колобашкой',
+  id: 'original', distance: 100, repeats: 3, style: 'freestyle', technique: 'Руками с колобашкой',
   description: 'Спокойно, длинный гребок', plannedTimeCs: 9000, restAfterCs: 2000, resultMode,
   results: [{ id: 'old-result', round: resultMode === 'best' ? null : 2, timeCs: 8150 }],
   legacy: { id: 'legacy-exercise', timed: true, durationCs: 8500 },
@@ -24,7 +24,7 @@ for (const mode of ['rounds', 'best']) {
     const before = structuredClone(source);
     const copy = copyExercise(source, { createId: () => 'copy' });
     assert.deepEqual(copy, {
-      id: 'copy', distance: 100, style: 'freestyle', technique: 'Руками с колобашкой',
+      id: 'copy', distance: 100, repeats: 3, style: 'freestyle', technique: 'Руками с колобашкой',
       description: 'Спокойно, длинный гребок', plannedTimeCs: 9000, restAfterCs: 2000,
       resultMode: mode, results: [],
     });
@@ -59,12 +59,12 @@ test('copy saves in the same block with its rounds, without repeating old record
   const saved = validateWorkout(workout([source, copy]), TODAY);
   assert.deepEqual(saved.blocks[0].exercises.map(e => e.id), ['original', 'copy']);
   assert.equal(saved.blocks[0].rounds, 4);
-  assert.equal(totalDistance(saved), 800);
+  assert.equal(totalDistance(saved), 2400);
   assert.deepEqual(personalBests([saved]), personalBests([validateWorkout(workout([source]), TODAY)]));
 
   const updated = validateWorkout(withExerciseResults(saved, copy.id,
     { mode: 'rounds', entries: [{ round: 3, value: '1:20.25' }] }, () => 'new-result'), TODAY);
-  assert.deepEqual(updated.blocks[0].exercises[1].results, [{ id: 'new-result', round: 3, timeCs: 8025 }]);
+  assert.deepEqual(updated.blocks[0].exercises[1].results, [{ id: 'new-result', round: 3, repeat: null, timeCs: 8025 }]);
   assert.deepEqual(updated.blocks[0].exercises[0], saved.blocks[0].exercises[0]);
   assert.deepEqual(saved.blocks[0].exercises[1].results, []);
   assert.equal(personalBests([updated])[0].exerciseId, copy.id);
@@ -81,6 +81,6 @@ test('empty exercises remain empty and duplicate action exists in both editor mo
     const html = editorHTML(workout([blank, copy]), { editing });
     assert.equal((html.match(/data-edit="exercise-duplicate"/g) || []).length, 2);
     assert.equal((html.match(/aria-label="Дублировать упражнение">Дублировать<\/button>/g) || []).length, 2);
-    assert.ok(!html.includes('data-edit="block-duplicate"'));
+    assert.equal((html.match(/data-edit="block-duplicate"/g) || []).length, 1);
   }
 });

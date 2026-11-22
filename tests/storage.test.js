@@ -45,7 +45,7 @@ test('existing storage migrates on read without clearing or overwriting the old 
   assert.equal(migrated[0].blocks[0].exercises[0].results[0].timeCs, 10800);
   assert.equal(storage.getItem(STORAGE_KEY), old);
   writeWorkouts(storage, migrated);
-  assert.equal(JSON.parse(storage.getItem(STORAGE_KEY)).version, 3);
+  assert.equal(JSON.parse(storage.getItem(STORAGE_KEY)).version, 4);
   assert.deepEqual(readWorkouts(storage), migrated);
 });
 
@@ -63,7 +63,7 @@ test('nested v2 records migrate without writes, then persist results, plan and s
   w.status = 'PLANNED';
   w.blocks[0].rounds = 3;
   w.blocks[0].exercises[0].plannedTimeCs = 12000;
-  w.blocks[0].exercises[0].results.push({ id: 'new-result', round: 3, timeCs: 10789 });
+  w.blocks[0].exercises[0].results.push({ id: 'new-result', round: 3, repeat: null, timeCs: 10789 });
   writeWorkouts(storage, records);
   assert.deepEqual(readWorkouts(storage), records);
   w.status = 'COMPLETED';

@@ -1,5 +1,7 @@
-import { STYLES, validateWorkout, parseTime, formatCentiseconds, copyExercise } from './domain.js';
+import { STYLES, validateWorkout, parseTime, formatCentiseconds, copyExercise, copyBlock } from './domain.js';
 import { resultsEditorHTML, mountResultsEditor, discardHTML, protectEditor } from './results-editor.js';
+import { moveProgramItem } from './editor-move.js';
+import { mountEditorDrag } from './editor-drag.js';
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const id = () => crypto.randomUUID();
@@ -15,7 +17,7 @@ const num = (card, name) => {
   const input = card.querySelector(`[name="${name}"]`);
   return input.validity.badInput ? NaN : input.value === '' ? null : Number(input.value);
 };
-const newExercise = () => ({ id: id(), distance: null, style: 'freestyle', technique: '', description: '', plannedTimeCs: null, restAfterCs: null, resultMode: 'rounds', results: [] });
+const newExercise = () => ({ id: id(), distance: null, repeats: 1, style: 'freestyle', technique: '', description: '', plannedTimeCs: null, restAfterCs: null, resultMode: 'best', results: [] });
 export const newBlock = (number = 1) => ({ id: id(), title: `Блок ${number}`, rounds: 1, restBetweenCs: null, restAfterCs: null, exercises: [newExercise()] });
 const hasValue = value => value !== null && value !== undefined && String(value).trim() !== '';
 // Inspect raw input, including invalid times, before any validation or removal.
@@ -23,7 +25,8 @@ export function exerciseNeedsDeleteConfirmation(fields, draft, persisted = false
   return persisted || Boolean(fields.badInput) ||
     [fields.distance, fields.technique, fields.description, fields.plannedTimeCs, fields.restAfterCs, fields.legacy?.durationCs].some(hasValue) ||
     (hasValue(fields.style) && fields.style !== 'freestyle') ||
-    draft.mode !== 'rounds' || draft.entries.some(entry => hasValue(entry.value));
+    (hasValue(fields.repeats) && Number(fields.repeats) !== 1) ||
+    draft.mode === 'each' || draft.entries.some(entry => hasValue(entry.value));
 }
 export function blockNeedsDeleteConfirmation(fields, automaticTitle, hasFilledExercise, persisted = false) {
   return persisted || hasFilledExercise || Boolean(fields.badInput) ||
@@ -31,12 +34,14 @@ export function blockNeedsDeleteConfirmation(fields, automaticTitle, hasFilledEx
     (hasValue(fields.rounds) && Number(fields.rounds) !== 1) ||
     [fields.restBetweenCs, fields.restAfterCs].some(hasValue);
 }
-const circleLabel = n => `${n} ${n % 10 === 1 && n % 100 !== 11 ? 'круг' : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? 'круга' : 'кругов'}`;
-const tools = type => `<div class="compact-tools">${type === 'exercise' ? '<button type="button" class="text-link exercise-duplicate-button" data-edit="exercise-duplicate" aria-label="Дублировать упражнение">Дублировать</button>' : ''}<button type="button" class="icon-button" data-edit="${type}-up" aria-label="${type === 'block' ? 'Блок' : 'Упражнение'} выше">↑</button><button type="button" class="icon-button" data-edit="${type}-down" aria-label="${type === 'block' ? 'Блок' : 'Упражнение'} ниже">↓</button><button type="button" class="icon-button" data-edit="${type}-remove" aria-label="Удалить ${type === 'block' ? 'блок' : 'упражнение'}">×</button></div>`;
+const circleLabel = n => `${n} ${n % 10 === 1 && n % 100 !== 11 ? 'проход' : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? 'прохода' : 'проходов'}`;
+const dragHandle = type => `<button type="button" class="editor-drag-handle" data-drag="${type}" aria-label="Перетащить ${type === 'block' ? 'блок' : 'упражнение'}" title="Перетащить ${type === 'block' ? 'блок' : 'упражнение'}">⋮⋮</button>`;
+const tools = type => `<div class="compact-tools"><button type="button" class="text-link exercise-duplicate-button" data-edit="${type}-duplicate" aria-label="Дублировать ${type === 'block' ? 'блок' : 'упражнение'}">Дублировать</button><button type="button" class="icon-button" data-edit="${type}-up" aria-label="${type === 'block' ? 'Блок' : 'Упражнение'} выше">↑</button><button type="button" class="icon-button" data-edit="${type}-down" aria-label="${type === 'block' ? 'Блок' : 'Упражнение'} ниже">↓</button><button type="button" class="icon-button" data-edit="${type}-remove" aria-label="Удалить ${type === 'block' ? 'блок' : 'упражнение'}">×</button></div>`;
 function exerciseHTML(e, rounds) {
-  return `<details class="exercise-editor compact-exercise" data-id="${esc(e.id)}" ${e.distance === null ? 'open' : ''}><summary><span class="exercise-caption"></span><span class="exercise-description-caption"></span><span class="exercise-result-caption"></span></summary><div class="editor-body">
+  return `<details class="exercise-editor compact-exercise" data-id="${esc(e.id)}" data-repeats="${e.repeats ?? 1}" ${e.distance === null ? 'open' : ''}><summary>${dragHandle('exercise')}<span class="exercise-caption"></span><span class="exercise-description-caption"></span><span class="exercise-result-caption"></span></summary><div class="editor-body">
     <div class="exercise-main-fields">${field('exercise-distance', 'Дистанция, м', e.distance ?? '', 'type="number" min="1" max="100000" step="1" inputmode="numeric"')}
-    <label class="field"><span>Стиль</span><select name="exercise-style">${Object.entries(STYLES).map(([k,v]) => `<option value="${k}" ${e.style === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label></div>
+    <label class="field exercise-style-field"><span>Стиль</span><select name="exercise-style">${Object.entries(STYLES).map(([k,v]) => `<option value="${k}" ${e.style === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+    ${field('exercise-repeats', 'Повторы', e.repeats ?? 1, 'type="number" min="1" step="1" inputmode="numeric"')}</div>
     <details class="editor-options"><summary>Техника и плановые параметры</summary><div class="form-grid">
     <div class="technique-field">${field('exercise-technique', 'Техника', e.technique, 'maxlength="200" placeholder="Ногами, с доской…"')}${presetButtons(TECHNIQUE_PRESETS, 'set-technique', 'Быстрый выбор техники')}</div>
     ${field('exercise-description', 'Название или описание', e.description, 'maxlength="500"')}
@@ -45,9 +50,9 @@ function exerciseHTML(e, rounds) {
     ${resultsEditorHTML(e, rounds)}${tools('exercise')}</div></details>`;
 }
 function blockHTML(b, index) {
-  return `<details class="block-editor compact-block" data-id="${esc(b.id)}" data-rounds="${b.rounds}" data-default-title="Блок ${index + 1}" open><summary class="block-caption"></summary><div class="editor-body">
-    <div class="block-main-fields">${field('block-rounds', 'Круги', b.rounds, 'type="number" min="1" step="1" inputmode="numeric"')}
-    <div class="between-rest" ${b.rounds > 1 ? '' : 'hidden'}>${timeField('block-between', 'Отдых между кругами', b.restBetweenCs)}</div></div>
+  return `<details class="block-editor compact-block" data-id="${esc(b.id)}" data-rounds="${b.rounds}" data-default-title="Блок ${index + 1}" open><summary>${dragHandle('block')}<span class="block-caption"></span></summary><div class="editor-body">
+    <div class="block-main-fields">${field('block-rounds', 'Проходы блока', b.rounds, 'type="number" min="1" step="1" inputmode="numeric"')}
+    <div class="between-rest" ${b.rounds > 1 ? '' : 'hidden'}>${timeField('block-between', 'Отдых между проходами', b.restBetweenCs)}</div></div>
     <div class="block-exercises">${b.exercises.map(e => exerciseHTML(e, b.rounds)).join('')}</div>
     <button type="button" class="text-link add-element" data-edit="add-exercise">+ Добавить упражнение</button>
     <details class="editor-options"><summary>Настройки блока</summary><div class="form-grid"><div class="technique-field">${field('block-title', 'Название · необязательно', b.title || `Блок ${index + 1}`, 'maxlength="200"')}${presetButtons(BLOCK_TITLE_PRESETS, 'set-block-title', 'Быстрый выбор названия блока')}</div>${timeField('block-after', 'Отдых после блока', b.restAfterCs)}</div><p class="exercise-hint">В конце круга отдых упражнения заменяется паузой между кругами, в конце блока — паузой после блока.</p></details>
@@ -58,6 +63,7 @@ export function editorHTML(w, { editing = false } = {}) {
     ${field('date', 'Дата', w.date, 'type="date" min="1900-01-01"')}${field('title', 'Название тренировки', w.title, 'maxlength="200"')}
     </div>
     <div id="block-editors">${w.blocks.map(blockHTML).join('')}</div>
+    <p id="program-move-status" class="sr-only" role="status"></p>
     <button type="button" class="button secondary add-element" id="add-block">+ Добавить блок</button>
     <div class="training-totals"><div id="manual-distance-field">${field('distance', 'Дистанция без блоков, м · необязательно', w.distance ?? '', 'type="number" min="1" max="100000" step="1"')}</div><p id="calculated-distance" class="calculated-total"></p></div>
     <details class="editor-options workout-extra"><summary>Продолжительность и комментарий</summary>
@@ -80,19 +86,19 @@ export function mountEditor(w, { today, onSave, onDiscard, persisted = false }) 
   const blocks = () => [...list.children];
   const exercises = b => [...b.querySelector('.block-exercises').children];
   const exerciseHasContent = card => exerciseNeedsDeleteConfirmation({
-    distance: val(card, 'exercise-distance'), style: val(card, 'exercise-style'),
+    distance: val(card, 'exercise-distance'), repeats: val(card, 'exercise-repeats'), style: val(card, 'exercise-style'),
     technique: val(card, 'exercise-technique'), description: val(card, 'exercise-description'),
     plannedTimeCs: val(card, 'exercise-planned'), restAfterCs: val(card, 'exercise-rest'),
-    badInput: card.querySelector('[name="exercise-distance"]').validity.badInput,
+    badInput: ['exercise-distance', 'exercise-repeats'].some(name => card.querySelector(`[name="${name}"]`).validity.badInput),
     legacy: legacy.get(card.dataset.id),
   }, resultEditors.get(card.dataset.id).getDraft(), savedExercises.has(card.dataset.id));
-  const caption = e => `${val(e, 'exercise-distance') || '—'} м · ${STYLES[val(e, 'exercise-style')]}${val(e, 'exercise-technique') ? ' · ' + val(e, 'exercise-technique') : ''}`;
+  const caption = e => `${val(e, 'exercise-distance') || '—'} м${num(e, 'exercise-repeats') > 1 ? ' × ' + val(e, 'exercise-repeats') : ''} · ${STYLES[val(e, 'exercise-style')]}${val(e, 'exercise-technique') ? ' · ' + val(e, 'exercise-technique') : ''}`;
   const update = () => {
     let distance = 0;
     for (const [bi, b] of blocks().entries()) {
       const items = exercises(b);
       const rounds = Number(b.dataset.rounds);
-      const metres = items.reduce((sum, e) => sum + (num(e, 'exercise-distance') || 0), 0) * rounds;
+      const metres = items.reduce((sum, e) => sum + (num(e, 'exercise-distance') || 0) * (num(e, 'exercise-repeats') || 0), 0) * rounds;
       distance += metres;
       b.querySelector('.block-caption').textContent = `${val(b, 'block-title').trim() || `Блок ${bi + 1}`} · ${circleLabel(rounds)} · ${metres} м`;
       b.querySelector('.between-rest').hidden = rounds <= 1;
@@ -111,19 +117,70 @@ export function mountEditor(w, { today, onSave, onDiscard, persisted = false }) 
     form.querySelector('#calculated-distance').textContent = blocks().length ? `Всего: ${distance} м` : '';
   };
   const mountExercise = (card, exercise, rounds) => resultEditors.set(exercise.id, mountResultsEditor(card.querySelector('.inline-results'), exercise, rounds, update));
+  const structureError = message => {
+    const error = form.querySelector('#form-error');
+    error.textContent = message; error.hidden = false; error.focus();
+  };
   const syncRounds = b => {
     const next = num(b, 'block-rounds');
     const previous = Number(b.dataset.rounds);
-    if (!Number.isSafeInteger(next) || next < 1 || next === previous) return;
+    if (!Number.isSafeInteger(next) || next < 1 || next === previous) return true;
+    if (exercises(b).some(e => !Number.isSafeInteger(next * Number(e.dataset.repeats)))) {
+      b.querySelector('[name="block-rounds"]').value = previous;
+      structureError('Слишком большое общее количество выполнений. Количество проходов не изменено.'); return false;
+    }
     const affected = exercises(b).some(e => resultEditors.get(e.dataset.id).hasBeyond(next));
-    if (next < previous && affected && !window.confirm('В удаляемых кругах есть результаты. Уменьшить количество кругов и удалить эти результаты из формы?')) {
-      b.querySelector('[name="block-rounds"]').value = previous; return;
+    if (affected) {
+      b.querySelector('[name="block-rounds"]').value = previous;
+      structureError('В этих проходах есть записанные времена. Уменьшить количество проходов нельзя: результаты сохранены.');
+      return false;
     }
     for (const e of exercises(b)) resultEditors.get(e.dataset.id).setRounds(next);
-    b.dataset.rounds = String(next); update();
+    b.dataset.rounds = String(next); update(); return true;
+  };
+  const syncRepeats = card => {
+    const next = num(card, 'exercise-repeats');
+    const previous = Number(card.dataset.repeats);
+    if (!Number.isSafeInteger(next) || next < 1 || next === previous) return true;
+    const controller = resultEditors.get(card.dataset.id);
+    if (!Number.isSafeInteger(next * Number(card.closest('.block-editor').dataset.rounds))) {
+      card.querySelector('[name="exercise-repeats"]').value = previous;
+      structureError('Слишком большое общее количество выполнений. Количество повторов не изменено.'); update(); return false;
+    }
+    if (controller.hasBeyond(Number(card.closest('.block-editor').dataset.rounds), next)) {
+      card.querySelector('[name="exercise-repeats"]').value = previous;
+      structureError('В этих повторах есть записанные времена. Уменьшить количество повторов нельзя: результаты сохранены.');
+      update(); return false;
+    }
+    controller.setRepeats(next); card.dataset.repeats = String(next); update(); return true;
   };
   const reveal = card => { card.open = true; card.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); card.querySelector('input')?.focus({ preventScroll: true }); };
   blocks().forEach((b, i) => exercises(b).forEach((e, j) => mountExercise(e, w.blocks[i].exercises[j], w.blocks[i].rounds)));
+  const dragController = mountEditorDrag(list, destination => {
+    try {
+      if (blocks().some(b => !syncRounds(b) || exercises(b).some(e => !syncRepeats(e)))) return;
+      const current = blocks().map(b => ({ id: b.dataset.id, rounds: num(b, 'block-rounds'),
+        exercises: exercises(b).map(e => ({ id: e.dataset.id, repeats: num(e, 'exercise-repeats') })) }));
+      const next = moveProgramItem(current, destination, e => resultEditors.get(e.id).getDraft());
+      const nodes = blocks();
+      if (destination.kind === 'block') {
+        const card = nodes.find(b => b.dataset.id === destination.id);
+        const index = next.findIndex(b => b.id === destination.id);
+        list.insertBefore(card, nodes.find(b => b.dataset.id === next[index + 1]?.id) ?? null);
+      } else {
+        const card = nodes.flatMap(exercises).find(e => e.dataset.id === destination.id);
+        const target = nodes.find(b => b.dataset.id === destination.targetBlockId);
+        const order = next.find(b => b.id === destination.targetBlockId).exercises;
+        const index = order.findIndex(e => e.id === destination.id);
+        const before = exercises(target).find(e => e.dataset.id === order[index + 1]?.id) ?? null;
+        resultEditors.get(destination.id).setRounds(Number(target.dataset.rounds));
+        target.querySelector('.block-exercises').insertBefore(card, before);
+        target.open = true;
+      }
+      update(); form.querySelector('#form-error').hidden = true;
+      form.querySelector('#program-move-status').textContent = destination.kind === 'block' ? 'Порядок блоков изменён.' : 'Упражнение перемещено.';
+    } catch (reason) { structureError(reason.message); }
+  });
   form.querySelector('#add-block').addEventListener('click', () => {
     const block = newBlock(blocks().length + 1);
     list.insertAdjacentHTML('beforeend', blockHTML(block, blocks().length));
@@ -143,10 +200,28 @@ export function mountEditor(w, { today, onSave, onDiscard, persisted = false }) 
       input.dispatchEvent(new Event('input', { bubbles: true }));
       input.focus({ preventScroll: true });
       input.setSelectionRange(input.value.length, input.value.length);
+    } else if (action === 'block-duplicate') {
+      if (!syncRounds(b) || exercises(b).some(e => !syncRepeats(e))) return;
+      const originals = exercises(b);
+      const block = copyBlock({ title: val(b, 'block-title'), rounds: Number(b.dataset.rounds),
+        restBetweenCs: null, restAfterCs: null, exercises: originals.map(e => ({
+          distance: num(e, 'exercise-distance'), repeats: Number(e.dataset.repeats), style: val(e, 'exercise-style'),
+          technique: val(e, 'exercise-technique'), description: val(e, 'exercise-description'),
+          plannedTimeCs: null, restAfterCs: null, resultMode: resultEditors.get(e.dataset.id).getDraft().mode,
+        })) });
+      b.insertAdjacentHTML('afterend', blockHTML(block, blocks().indexOf(b) + 1));
+      const card = b.nextElementSibling;
+      for (const name of ['block-title', 'block-rounds', 'block-between', 'block-after']) card.querySelector(`[name="${name}"]`).value = val(b, name);
+      exercises(card).forEach((e, index) => {
+        for (const name of ['exercise-repeats', 'exercise-planned', 'exercise-rest']) e.querySelector(`[name="${name}"]`).value = val(originals[index], name);
+        mountExercise(e, block.exercises[index], block.rounds);
+      });
+      card.classList.add('block-duplicate'); update(); reveal(card);
     } else if (action === 'exercise-duplicate') {
       const source = button.closest('.exercise-editor');
+      if (!syncRepeats(source)) return;
       const exercise = copyExercise({
-        distance: num(source, 'exercise-distance'), style: val(source, 'exercise-style'),
+        distance: num(source, 'exercise-distance'), repeats: num(source, 'exercise-repeats'), style: val(source, 'exercise-style'),
         technique: val(source, 'exercise-technique'), description: val(source, 'exercise-description'),
         plannedTimeCs: null, restAfterCs: null,
         resultMode: resultEditors.get(source.dataset.id).getDraft().mode,
@@ -185,7 +260,10 @@ export function mountEditor(w, { today, onSave, onDiscard, persisted = false }) 
       update();
     }
   });
-  form.addEventListener('change', event => { if (event.target.name === 'block-rounds') syncRounds(event.target.closest('.block-editor')); });
+  form.addEventListener('change', event => {
+    if (event.target.name === 'block-rounds') syncRounds(event.target.closest('.block-editor'));
+    if (event.target.name === 'exercise-repeats') syncRepeats(event.target.closest('.exercise-editor'));
+  });
   form.addEventListener('input', update);
   update();
   const protection = protectEditor(form, () => JSON.stringify({
@@ -196,10 +274,10 @@ export function mountEditor(w, { today, onSave, onDiscard, persisted = false }) 
     event.preventDefault();
     const error = form.querySelector('#form-error');
     try {
-      blocks().forEach(syncRounds);
+      if (blocks().some(b => !syncRounds(b) || exercises(b).some(e => !syncRepeats(e)))) return;
       const program = blocks().map((b, i) => ({ id: b.dataset.id, title: val(b, 'block-title').trim() || `Блок ${i + 1}`, rounds: num(b, 'block-rounds'),
         restBetweenCs: time(b, 'block-between'), restAfterCs: time(b, 'block-after'),
-        exercises: exercises(b).map(e => ({ id: e.dataset.id, distance: num(e, 'exercise-distance'), style: val(e, 'exercise-style'),
+        exercises: exercises(b).map(e => ({ id: e.dataset.id, distance: num(e, 'exercise-distance'), repeats: num(e, 'exercise-repeats'), style: val(e, 'exercise-style'),
           technique: val(e, 'exercise-technique'), description: val(e, 'exercise-description'), plannedTimeCs: time(e, 'exercise-planned'), restAfterCs: time(e, 'exercise-rest'),
           ...resultEditors.get(e.dataset.id).read(), ...(legacy.has(e.dataset.id) ? { legacy: legacy.get(e.dataset.id) } : {}),
         })),
@@ -209,5 +287,5 @@ export function mountEditor(w, { today, onSave, onDiscard, persisted = false }) 
       onSave(candidate);
     } catch (reason) { error.textContent = reason.message; error.hidden = false; error.focus(); }
   });
-  return protection;
+  return { ...protection, dispose() { dragController.dispose(); protection.dispose(); } };
 }

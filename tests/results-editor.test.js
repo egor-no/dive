@@ -6,7 +6,7 @@ import { validateWorkout, personalBests, totalDistance, summary, formatCentiseco
 import { readWorkouts, writeWorkouts } from '../src/storage.js';
 
 const TODAY = '2026-10-21';
-const exercise = (extra = {}) => ({ id: 'exercise', distance: 50, style: 'freestyle', description: '', technique: '', plannedTimeCs: null, restAfterCs: null, resultMode: 'rounds', results: [{ id: 'r1', round: 1, timeCs: 4852 }, { id: 'r3', round: 3, timeCs: 4789 }], ...extra });
+const exercise = (extra = {}) => ({ id: 'exercise', distance: 50, repeats: 1, style: 'freestyle', description: '', technique: '', plannedTimeCs: null, restAfterCs: null, resultMode: 'rounds', results: [{ id: 'r1', round: 1, repeat: null, timeCs: 4852 }, { id: 'r3', round: 3, repeat: null, timeCs: 4789 }], ...extra });
 const workout = (extra = {}) => ({ id: 'workout', date: '2026-10-01', title: 'Техника', status: 'COMPLETED', distance: null, durationCs: 180000, comment: 'Хорошо', style: '', createdAt: '2026-10-01T08:00:00Z', blocks: [{ id: 'block', title: 'Скорость', rounds: 4, restBetweenCs: 3000, restAfterCs: 6000, exercises: [exercise(), exercise({ id: 'other', distance: 100, results: [] })] }], ...extra });
 
 test('repetition summary is absent for fewer than two filled times or best-only mode', () => {
@@ -42,7 +42,7 @@ test('repetition summary recalculates after quick-result edits and disappears af
 
 test('four rounds produce exactly four fixed positions with optional gaps', () => {
   assert.deepEqual(resultPage(resultDraft(exercise()), 4).slots, [
-    { round: 1, value: '0:48.52' }, { round: 2, value: '' }, { round: 3, value: '0:47.89' }, { round: 4, value: '' },
+    { round: 1, repeat: null, value: '0:48.52' }, { round: 2, repeat: null, value: '' }, { round: 3, repeat: null, value: '0:47.89' }, { round: 4, repeat: null, value: '' },
   ]);
   assert.equal(resultPage(resultDraft(exercise({ results: [] })), 1).slots.length, 1);
 });
@@ -58,7 +58,7 @@ test('increasing rounds preserves exact times and identifiers, adds only empty p
   const draft = resultDraft(exercise());
   const expanded = resizeDraft(draft, 6);
   assert.deepEqual(expanded, draft);
-  assert.deepEqual(resultPage(expanded, 6).slots.slice(4), [{ round: 5, value: '' }, { round: 6, value: '' }]);
+  assert.deepEqual(resultPage(expanded, 6).slots.slice(4), [{ round: 5, repeat: null, value: '' }, { round: 6, repeat: null, value: '' }]);
   assert.deepEqual(readResultDraft(expanded).results, exercise().results);
 });
 test('shrinking detects entered values including invalid drafts before any deletion', () => {
@@ -67,7 +67,8 @@ test('shrinking detects entered values including invalid drafts before any delet
   assert.equal(hasResultsBeyond(draft, 3), false);
   assert.equal(hasResultsBeyond(draft, 2), true);
   assert.deepEqual(draft, before);
-  assert.deepEqual(readResultDraft(resizeDraft(draft, 2)).results, [exercise().results[0]]);
+  assert.throws(() => resizeDraft(draft, 2), /записанные времена/);
+  assert.deepEqual(draft, before);
   draft.entries.push({ id: null, round: 4, value: 'invalid' });
   assert.equal(hasResultsBeyond(draft, 3), true);
 });
@@ -127,7 +128,8 @@ test('quick edit of legacy PLANNED record persists full results and immediately 
 });
 test('round reduction preserves hidden rest; changing rounds only changes planned distance', () => {
   const source = workout();
-  const updated = withExerciseResults(source, 'exercise', resizeDraft(resultDraft(exercise()), 1));
+  source.blocks[0].exercises[0].results = [exercise().results[0]];
+  const updated = withExerciseResults(source, 'exercise', resizeDraft(resultDraft(source.blocks[0].exercises[0]), 1));
   updated.blocks[0].rounds = 1;
   assert.equal(validateWorkout(updated, TODAY).blocks[0].restBetweenCs, 3000);
   assert.equal(totalDistance(updated), 150);
@@ -151,7 +153,7 @@ test('constructor uses ordinary save actions independent of legacy status', () =
 
 test('one-round editor opens directly, hides mode choice and preserves either saved mode', () => {
   for (const mode of ['rounds', 'best']) {
-    const original = exercise({ resultMode: mode, results: [{ id: 'saved-time', round: mode === 'best' ? null : 1, timeCs: 4982 }] });
+    const original = exercise({ resultMode: mode, results: [{ id: 'saved-time', round: mode === 'best' ? null : 1, repeat: null, timeCs: 4982 }] });
     const html = resultsEditorHTML(original, 1);
     assert.match(html, /data-single="true" open/);
     assert.match(html, /class="result-mode-label" hidden/);
@@ -161,7 +163,7 @@ test('one-round editor opens directly, hides mode choice and preserves either sa
     assert.equal(slots[0].value, '0:49.82');
     assert.deepEqual(readResultDraft(draft), { resultMode: mode, results: original.results });
     draft.entries[0].value = '48,37';
-    assert.deepEqual(readResultDraft(draft), { resultMode: mode, results: [{ id: 'saved-time', round: original.results[0].round, timeCs: 4837 }] });
+    assert.deepEqual(readResultDraft(draft), { resultMode: mode, results: [{ id: 'saved-time', round: original.results[0].round, repeat: null, timeCs: 4837 }] });
     assert.equal(resultPage(resizeDraft(draft, 4), 4).slots.length, mode === 'best' ? 1 : 4);
     assert.doesNotMatch(resultsEditorHTML(original, 4), /class="result-mode-label" hidden/);
   }

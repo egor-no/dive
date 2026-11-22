@@ -11,7 +11,7 @@ import { monthSummaryPage, mountMonthSummary, resetSummaryMonth } from './monthl
 import { summaryAnnouncementMonth } from './monthly-summary.js';
 import { readWorkouts, writeWorkouts, STORAGE_KEY } from './storage.js';
 import { editorHTML, mountEditor, newBlock } from './editor.js';
-import { resultDraft, resultOverview, repetitionSummary, resultsEditorHTML, mountResultsEditor, withExerciseResults, discardHTML, protectEditor } from './results-editor.js';
+import { resultDraft, resultOverview, resultSlotCount, repetitionSummary, resultsEditorHTML, mountResultsEditor, withExerciseResults, discardHTML, protectEditor, legacyResultsNotice } from './results-editor.js';
 
 const icons = {
   wave: '<path d="M2 9q5-5 10 0t10 0M2 16q5-5 10 0t10 0"/>',
@@ -128,6 +128,7 @@ function render() {
     <main id="main" class="${view === 'dashboard' ? 'journal-page' : view === 'diary' ? 'diary-page' : view === 'achievements' ? 'stats-page achievements-page' : view === 'month' ? 'stats-page monthly-page' : 'stats-page'}" tabindex="-1">
       ${demo ? `<div class="demo-banner"><span>${view === 'month' ? 'Итоги рассчитаны по вашему дневнику. Демонстрационные записи здесь не используются.' : 'Вы смотрите пример. Эти записи не сохраняются в вашем дневнике.'}</span><button data-action="demo-off">Вернуться к моим данным ${icon('close')}</button></div>` : ''}
       ${storageError ? `<div class="error-banner" role="alert">${esc(storageError)} <button data-action="settings">Открыть данные</button></div>` : ''}
+      ${legacyResultsNotice(workouts)}
       ${['achievements', 'month'].includes(view) ? `<a class="text-link achievements-back" href="#stats">${icon('left')}К статистике</a>` : ''}
       ${view === 'dashboard' ? journalHeader() : `<header class="page-header"><div><p class="eyebrow">${titles[view][0]}</p><h1>${titles[view][1]}<span class="title-dot">.</span></h1><p class="header-date">${view === 'diary' ? 'Место для больших дистанций и маленьких побед.' : view === 'achievements' ? 'Ваши лучшие результаты за всю историю, по сегодняшний день.' : view === 'month' ? 'Соберите пройденный путь в одну историю.' : 'Замечайте изменения, наслаждайтесь процессом.'}</p></div>${view === 'month' ? '' : `<button class="button primary" data-action="add">${icon('plus')}<span>Добавить тренировку</span></button>`}</header>`}
       ${view === 'dashboard' ? dashboard(stats) : view === 'diary' ? diary() : view === 'achievements' ? achievements() : view === 'month' ? monthSummaryPage(demo ? realWorkouts : workouts, Boolean(storageError)) : statistics()}
@@ -441,22 +442,23 @@ function showForm(existing = null, initialDate = today, seed = null) {
 function exerciseList(w, comparisons = false) {
   const records = personalBests(workouts);
   const swims = comparisons ? timedResults([w]) : [];
-  return w.blocks.map(b => `<section class="program-block compact-program"><h3>${esc(b.title)} · ${b.rounds} ${plural(b.rounds, 'круг', 'круга', 'кругов')} · ${blockDistance(b)} м</h3><div class="diary-exercises">${b.exercises.map(e => {
-    const overview = resultOverview(resultDraft(e), b.rounds);
+  return w.blocks.map(b => `<section class="program-block compact-program"><h3>${esc(b.title)} · ${b.rounds} ${plural(b.rounds, 'проход', 'прохода', 'проходов')} · ${blockDistance(b)} м</h3><div class="diary-exercises">${b.exercises.map(e => {
+    const overview = resultOverview(resultDraft(e), b.rounds, e.repeats ?? 1);
     const repetitions = comparisons ? null : repetitionSummary(e);
     const best = records.some(r => r.id === w.id && r.exerciseId === e.id);
     const timeLabel = overview.best === null ? '' : formatCentiseconds(overview.best);
-    const countLabel = b.rounds === 1 || e.resultMode === 'best' ? '' : `${overview.count} из ${b.rounds} результатов`;
+    const slots = resultSlotCount(e.resultMode, b.rounds, e.repeats ?? 1);
+    const countLabel = slots === 1 ? '' : `${overview.count} из ${slots} ${e.resultMode === 'rounds' && e.repeats > 1 ? 'лучших по проходам' : 'результатов'}`;
     const history = comparisons ? e.results.map(r => {
       const swim = swims.find(s => s.resultId === r.id);
       const previous = swim ? previousResult(workouts, swim) : null;
       const delta = previous ? r.timeCs - previous.timeCs : null;
-      return `<li>${r.round === null ? '' : `Круг ${r.round} · `}${formatCentiseconds(r.timeCs)}${previous ? `<p>${delta < 0 ? 'Быстрее' : delta > 0 ? 'Дольше' : 'Без изменения'}${delta ? ' на ' + formatCentiseconds(Math.abs(delta)) : ''}. Предыдущий: ${formatCentiseconds(previous.timeCs)}.</p>` : ''}</li>`;
+      return `<li>${r.round === null ? '' : `Проход ${r.round} · `}${r.repeat == null ? '' : `Повтор ${r.repeat} · `}${formatCentiseconds(r.timeCs)}${previous ? `<p>${delta < 0 ? 'Быстрее' : delta > 0 ? 'Дольше' : 'Без изменения'}${delta ? ' на ' + formatCentiseconds(Math.abs(delta)) : ''}. Предыдущий: ${formatCentiseconds(previous.timeCs)}.</p>` : ''}</li>`;
     }).join('') : '';
-    return `<div class="diary-exercise"><button class="exercise-quick-button" data-action="quick-results" data-id="${esc(w.id)}" data-exercise-id="${esc(e.id)}" aria-label="Время: ${e.distance} м ${STYLES[e.style]}${e.technique ? ' ' + esc(e.technique) : ''}${timeLabel ? ', ' + esc(timeLabel) : ''}"><span class="exercise-quick-info"><strong>${e.distance} м · ${STYLES[e.style]}${e.technique ? ' · ' + esc(e.technique) : ''}</strong>${e.description ? `<span class="exercise-description-caption">${esc(e.description)}</span>` : ''}${countLabel ? `<small>${esc(countLabel)}</small>` : ''}</span><span class="exercise-quick-time" ${overview.best === null ? '' : 'title="Лучшее время в этом упражнении"'}>${best ? `<span class="record-marker" aria-label="Личный рекорд">${icon('trophy')}</span>` : ''}${timeLabel ? `<span>${esc(timeLabel)}</span>` : ''}${icon('clock')}</span></button>
-      ${repetitions ? `<dl class="repetition-summary" aria-label="Сводка повторений">
+    return `<div class="diary-exercise"><button class="exercise-quick-button" data-action="quick-results" data-id="${esc(w.id)}" data-exercise-id="${esc(e.id)}" aria-label="Время: ${e.distance} м${e.repeats > 1 ? ' × ' + e.repeats : ''} ${STYLES[e.style]}${e.technique ? ' ' + esc(e.technique) : ''}${timeLabel ? ', ' + esc(timeLabel) : ''}"><span class="exercise-quick-info"><strong>${e.distance} м${e.repeats > 1 ? ' × ' + e.repeats : ''} · ${STYLES[e.style]}${e.technique ? ' · ' + esc(e.technique) : ''}</strong>${e.description ? `<span class="exercise-description-caption">${esc(e.description)}</span>` : ''}${countLabel ? `<small>${esc(countLabel)}</small>` : ''}</span><span class="exercise-quick-time" ${overview.best === null ? '' : 'title="Лучшее время в этом упражнении"'}>${best ? `<span class="record-marker" aria-label="Личный рекорд">${icon('trophy')}</span>` : ''}${timeLabel ? `<span>${esc(timeLabel)}</span>` : ''}${icon('clock')}</span></button>
+      ${repetitions ? `${e.resultMode === 'rounds' && e.repeats > 1 ? '<p class="exercise-hint">Сводка лучших времён по проходам</p>' : ''}<dl class="repetition-summary" aria-label="Сводка записанных результатов">
         <div><dt>Лучшее время</dt><dd>${formatCentiseconds(repetitions.bestCs)}</dd></div>
-        <div><dt>Среднее время</dt><dd>${formatCentiseconds(repetitions.totalCs / repetitions.count)}</dd></div>
+        <div><dt>${e.resultMode === 'rounds' && e.repeats > 1 ? 'Среднее лучших' : 'Среднее время'}</dt><dd>${formatCentiseconds(repetitions.totalCs / repetitions.count)}</dd></div>
         <div><dt>Худшее время</dt><dd>${formatCentiseconds(repetitions.worstCs)}</dd></div>
         <div><dt>Разброс</dt><dd>${Math.floor(repetitions.spreadCs / 100)},${String(repetitions.spreadCs % 100).padStart(2, '0')} с</dd></div>
       </dl>` : ''}
@@ -469,7 +471,7 @@ function showQuickResults(id, exerciseId) {
   const exercise = block?.exercises.find(e => e.id === exerciseId);
   if (!exercise) return toast('Упражнение уже удалено.');
   const baseline = JSON.stringify(w);
-  openModal(`${exercise.distance} м · ${STYLES[exercise.style]}`, `<p class="modal-subtitle">${esc(block.title)} · ${block.rounds} ${plural(block.rounds, 'круг', 'круга', 'кругов')}${exercise.technique ? ' · ' + esc(exercise.technique) : ''}</p>
+  openModal(`${exercise.distance} м${exercise.repeats > 1 ? ' × ' + exercise.repeats : ''} · ${STYLES[exercise.style]}`, `<p class="modal-subtitle">${esc(block.title)} · ${block.rounds} ${plural(block.rounds, 'проход', 'прохода', 'проходов')}${exercise.technique ? ' · ' + esc(exercise.technique) : ''}</p>
     <form id="quick-results-form" novalidate>${resultsEditorHTML(exercise, block.rounds, true)}<div id="quick-error" class="form-error" role="alert" tabindex="-1" hidden></div>${discardHTML()}<div class="modal-actions"><button type="button" class="button secondary" data-action="close-modal">Отмена</button><button type="submit" class="button primary">Сохранить</button></div></form>`);
   const form = document.querySelector('#quick-results-form');
   const editor = mountResultsEditor(form.querySelector('.inline-results'), exercise, block.rounds);

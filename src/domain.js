@@ -76,13 +76,15 @@ function validateV2Workout(input, today = dateKey()) {
   if (typeof input.createdAt !== 'string' || !Number.isFinite(Date.parse(input.createdAt))) throw new Error('Некорректное время создания записи.');
   return { id: input.id, date: input.date, title: input.title.trim(), comment: input.comment.trim(), exercises, distance, duration, style, createdAt: input.createdAt };
 }
-export const blockDistance = block => block.exercises.reduce((sum, exercise) => sum + exercise.distance, 0) * block.rounds;
+export const blockDistance = block => block.exercises.reduce((sum, exercise) => sum + exercise.distance * (exercise.repeats ?? 1), 0) * block.rounds;
 export function* executionSequence(block) {
   for (let round = 1; round <= block.rounds; round++) {
     for (let index = 0; index < block.exercises.length; index++) {
       const exercise = block.exercises[index];
-      const restAfterCs = index < block.exercises.length - 1 ? exercise.restAfterCs : round < block.rounds ? block.restBetweenCs : block.restAfterCs;
-      yield { exerciseId: exercise.id, round, distance: exercise.distance, restAfterCs };
+      for (let repeat = 1; repeat <= (exercise.repeats ?? 1); repeat++) {
+        const restAfterCs = repeat < (exercise.repeats ?? 1) || index < block.exercises.length - 1 ? exercise.restAfterCs : round < block.rounds ? block.restBetweenCs : block.restAfterCs;
+        yield { exerciseId: exercise.id, round, repeat, distance: exercise.distance, restAfterCs };
+      }
     }
   }
 }
@@ -112,20 +114,25 @@ export function validateExercise(input, rounds = 1) {
   const distance = optionalNumber(input.distance ?? null, 100000, 'Дистанция упражнения');
   if (distance === null) throw new Error('Укажите дистанцию упражнения.');
   if (typeof input.style !== 'string' || !Object.hasOwn(STYLES, input.style)) throw new Error('Выберите стиль плавания упражнения.');
-  if (!['rounds', 'best'].includes(input.resultMode)) throw new Error('Неизвестный режим результатов.');
+  const repeats = input.repeats === undefined ? 1 : input.repeats;
+  if (!Number.isSafeInteger(repeats) || repeats < 1 || !Number.isSafeInteger(rounds * repeats)) throw new Error('Количество повторов — целое число от 1; общее число выполнений не должно быть слишком большим.');
+  if (!['rounds', 'best', 'each'].includes(input.resultMode)) throw new Error('Неизвестный режим результатов.');
   if (!Array.isArray(input.results)) throw new Error('Нужен список результатов.');
   const seenRounds = new Set();
   const results = input.results.map(result => {
     if (!result || !validId(result.id)) throw new Error('Некорректный идентификатор результата.');
     if (input.resultMode === 'best' ? result.round !== null : !Number.isSafeInteger(result.round) || result.round < 1 || result.round > rounds) throw new Error('Номер круга результата должен входить в программу.');
-    if (seenRounds.has(result.round)) throw new Error('Один круг не может иметь два результата; лучший результат указывается один раз.');
-    seenRounds.add(result.round);
+    const repeat = result.repeat ?? null;
+    if (input.resultMode === 'each' ? !Number.isSafeInteger(repeat) || repeat < 1 || repeat > repeats : repeat !== null) throw new Error('Номер повтора результата не соответствует режиму или количеству повторов.');
+    const slot = `${result.round}:${repeat}`;
+    if (seenRounds.has(slot)) throw new Error('Для одного выполнения или лучшего результата нельзя указать два времени.');
+    seenRounds.add(slot);
     const timeCs = timeValue(result.timeCs, 'Результат');
     if (timeCs === null) throw new Error('Укажите время результата.');
-    return { id: result.id, round: result.round, timeCs };
+    return { id: result.id, round: result.round, repeat, timeCs };
   });
   const exercise = {
-    id: input.id, distance, style: input.style,
+    id: input.id, distance, repeats, style: input.style,
     technique: textField(input.technique, 200, 'Уточнение техники'),
     description: textField(input.description, 500, 'Описание'),
     plannedTimeCs: timeValue(input.plannedTimeCs, 'Плановое время'),
@@ -218,28 +225,34 @@ export function migrateLegacyWorkout(input, today = dateKey()) {
   }, today);
 }
 export function copyExercise(source, { createId = () => crypto.randomUUID() } = {}) {
-  return { id: createId(), distance: source.distance, style: source.style, technique: source.technique,
+  return { id: createId(), distance: source.distance, repeats: source.repeats ?? 1, style: source.style, technique: source.technique,
     description: source.description, plannedTimeCs: source.plannedTimeCs, restAfterCs: source.restAfterCs,
     resultMode: source.resultMode, results: [] };
+}
+export function copyBlock(source, { createId = () => crypto.randomUUID() } = {}) {
+  return { id: createId(), title: source.title, rounds: source.rounds,
+    restBetweenCs: source.restBetweenCs, restAfterCs: source.restAfterCs,
+    exercises: source.exercises.map(exercise => copyExercise(exercise, { createId })) };
 }
 export function copyWorkout(source, { today = dateKey(), createId = () => crypto.randomUUID(), now = new Date().toISOString() } = {}) {
   return {
     id: createId(), date: today, title: source.title, comment: '', createdAt: now,
     status: 'COMPLETED', distance: source.blocks.length ? null : source.distance, durationCs: null, style: source.style,
-    blocks: source.blocks.map(block => ({
-      id: createId(), title: block.title, rounds: block.rounds, restBetweenCs: block.restBetweenCs, restAfterCs: block.restAfterCs,
-      exercises: block.exercises.map(e => copyExercise(e, { createId })),
-    })),
+    blocks: source.blocks.map(block => copyBlock(block, { createId })),
   };
 }
 export function templateWorkouts(workouts, query = '') {
   const search = query.trim().toLocaleLowerCase('ru-RU');
   return sortedWorkouts(workouts.filter(w => w.title.toLocaleLowerCase('ru-RU').includes(search)));
 }
+export function normalizeLegacyResultMode(exercise) {
+  if (exercise.resultMode !== 'rounds' || exercise.results.length > 1) return exercise;
+  return { ...exercise, resultMode: 'best', results: exercise.results.map(result => ({ ...result, round: null, repeat: null })) };
+}
 export function parseBackup(value, today = dateKey()) {
   let data;
   try { data = JSON.parse(value); } catch { throw new Error('Не удалось прочитать JSON. Выберите файл резервной копии.'); }
-  if (!data || ![1, 2, 3].includes(data.version) || !Array.isArray(data.workouts)) throw new Error('Неподдерживаемый формат. Нужна резервная копия Нырка версии 1, 2 или 3.');
+  if (!data || ![1, 2, 3, 4].includes(data.version) || !Array.isArray(data.workouts)) throw new Error('Неподдерживаемый формат. Нужна резервная копия Нырка версии 1, 2, 3 или 4.');
   if (data.workouts.length > MAX_WORKOUTS) throw new Error('В одном дневнике может быть не более 10 000 записей.');
   const ids = new Set();
   return data.workouts.map((item, index) => {
@@ -248,10 +261,10 @@ export function parseBackup(value, today = dateKey()) {
     catch (error) { throw new Error(`Запись ${index + 1}: ${error.message}`); }
     if (ids.has(workout.id)) throw new Error(`В файле повторяется идентификатор записи ${index + 1}.`);
     ids.add(workout.id);
-    return workout;
+    return { ...workout, blocks: workout.blocks.map(block => ({ ...block, exercises: block.exercises.map(normalizeLegacyResultMode) })) };
   });
 }
-export const backupJSON = workouts => JSON.stringify({ version: 3, exportedAt: new Date().toISOString(), workouts }, null, 2);
+export const backupJSON = workouts => JSON.stringify({ version: 4, exportedAt: new Date().toISOString(), workouts }, null, 2);
 export const chronological = (a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
 export const sortedWorkouts = workouts => [...workouts].sort((a, b) => chronological(b, a));
 export const pace = swim => swim.distance > 0 && swim.timeCs > 0 ? swim.timeCs / swim.distance : null;
@@ -262,12 +275,12 @@ export function formatTime(seconds) {
 }
 export const techniqueKey = value => value.trim().toLocaleLowerCase('ru-RU').replace(/ё/g, 'е').replace(/\s+/g, ' ');
 export const recordKey = swim => `${swim.distance}:${swim.style}${techniqueKey(swim.technique || '') ? ':' + techniqueKey(swim.technique) : ''}`;
-const swimOrder = (a, b) => chronological(a, b) || a.blockIndex - b.blockIndex || (a.round ?? 0) - (b.round ?? 0) || a.exerciseIndex - b.exerciseIndex;
+const swimOrder = (a, b) => chronological(a, b) || a.blockIndex - b.blockIndex || (a.round ?? 0) - (b.round ?? 0) || a.exerciseIndex - b.exerciseIndex || (a.repeat ?? 0) - (b.repeat ?? 0);
 export function timedResults(workouts) {
   return workouts.flatMap(w => w.blocks.flatMap((block, blockIndex) =>
     block.exercises.flatMap((exercise, exerciseIndex) => exercise.results.map(result => ({
       distance: exercise.distance, style: exercise.style, technique: exercise.technique,
-      timeCs: result.timeCs, round: result.round, resultId: result.id,
+      timeCs: result.timeCs, round: result.round, repeat: result.repeat ?? null, resultId: result.id,
       id: w.id, blockId: block.id, blockIndex, exerciseId: exercise.id, exerciseIndex,
       date: w.date, createdAt: w.createdAt, title: w.title,
     })))));
