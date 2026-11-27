@@ -1,7 +1,9 @@
-import { STYLES, validateWorkout, parseTime, formatCentiseconds, copyExercise, copyBlock } from './domain.js';
+import { STYLES, validateWorkout, parseTime, formatCentiseconds, copyExercise, copyBlock, favoriteFields } from './domain.js';
 import { resultsEditorHTML, mountResultsEditor, discardHTML, protectEditor } from './results-editor.js';
 import { moveProgramItem } from './editor-move.js';
 import { mountEditorDrag } from './editor-drag.js';
+import { favoriteDefaultName, withFavorite } from './favorites.js';
+import { openFavoriteName, openFavoriteLibrary } from './favorites-ui.js';
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const id = () => crypto.randomUUID();
@@ -22,23 +24,24 @@ export const newBlock = (number = 1) => ({ id: id(), title: `Блок ${number}`
 const hasValue = value => value !== null && value !== undefined && String(value).trim() !== '';
 // Inspect raw input, including invalid times, before any validation or removal.
 export function exerciseNeedsDeleteConfirmation(fields, draft, persisted = false) {
-  return persisted || Boolean(fields.badInput) ||
+  return persisted || Boolean(fields.badInput) || fields.favorite === true || hasValue(fields.favoriteName) ||
     [fields.distance, fields.technique, fields.description, fields.plannedTimeCs, fields.restAfterCs, fields.legacy?.durationCs].some(hasValue) ||
     (hasValue(fields.style) && fields.style !== 'freestyle') ||
     (hasValue(fields.repeats) && Number(fields.repeats) !== 1) ||
     draft.mode === 'each' || draft.entries.some(entry => hasValue(entry.value));
 }
 export function blockNeedsDeleteConfirmation(fields, automaticTitle, hasFilledExercise, persisted = false) {
-  return persisted || hasFilledExercise || Boolean(fields.badInput) ||
+  return persisted || hasFilledExercise || Boolean(fields.badInput) || fields.favorite === true || hasValue(fields.favoriteName) ||
     (hasValue(fields.title) && fields.title.trim() !== automaticTitle) ||
     (hasValue(fields.rounds) && Number(fields.rounds) !== 1) ||
     [fields.restBetweenCs, fields.restAfterCs].some(hasValue);
 }
 const circleLabel = n => `${n} ${n % 10 === 1 && n % 100 !== 11 ? 'проход' : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? 'прохода' : 'проходов'}`;
 const dragHandle = type => `<button type="button" class="editor-drag-handle" data-drag="${type}" aria-label="Перетащить ${type === 'block' ? 'блок' : 'упражнение'}" title="Перетащить ${type === 'block' ? 'блок' : 'упражнение'}">⋮⋮</button>`;
+const favoriteButton = (item, type) => `<button type="button" class="favorite-toggle" data-edit="${type}-favorite" aria-pressed="${item.favorite === true}" aria-label="${item.favorite === true ? 'Убрать из избранного' : 'Добавить в избранное'}" title="${item.favorite === true ? 'Убрать из избранного' : 'Добавить в избранное'}">${item.favorite === true ? '★' : '☆'}</button>`;
 const tools = type => `<div class="compact-tools"><button type="button" class="text-link exercise-duplicate-button" data-edit="${type}-duplicate" aria-label="Дублировать ${type === 'block' ? 'блок' : 'упражнение'}">Дублировать</button><button type="button" class="icon-button" data-edit="${type}-up" aria-label="${type === 'block' ? 'Блок' : 'Упражнение'} выше">↑</button><button type="button" class="icon-button" data-edit="${type}-down" aria-label="${type === 'block' ? 'Блок' : 'Упражнение'} ниже">↓</button><button type="button" class="icon-button" data-edit="${type}-remove" aria-label="Удалить ${type === 'block' ? 'блок' : 'упражнение'}">×</button></div>`;
 function exerciseHTML(e, rounds) {
-  return `<details class="exercise-editor compact-exercise" data-id="${esc(e.id)}" data-repeats="${e.repeats ?? 1}" ${e.distance === null ? 'open' : ''}><summary>${dragHandle('exercise')}<span class="exercise-caption"></span><span class="exercise-description-caption"></span><span class="exercise-result-caption"></span></summary><div class="editor-body">
+  return `<details class="exercise-editor compact-exercise" data-id="${esc(e.id)}" data-repeats="${e.repeats ?? 1}" ${e.distance === null ? 'open' : ''}><summary>${dragHandle('exercise')}<span class="exercise-caption"></span><span class="exercise-description-caption"></span><span class="exercise-result-caption"></span>${favoriteButton(e, 'exercise')}</summary><div class="editor-body">
     <div class="exercise-main-fields">${field('exercise-distance', 'Дистанция, м', e.distance ?? '', 'type="number" min="1" max="100000" step="1" inputmode="numeric"')}
     <label class="field exercise-style-field"><span>Стиль</span><select name="exercise-style">${Object.entries(STYLES).map(([k,v]) => `<option value="${k}" ${e.style === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
     ${field('exercise-repeats', 'Повторы', e.repeats ?? 1, 'type="number" min="1" step="1" inputmode="numeric"')}</div>
@@ -50,11 +53,11 @@ function exerciseHTML(e, rounds) {
     ${resultsEditorHTML(e, rounds)}${tools('exercise')}</div></details>`;
 }
 function blockHTML(b, index) {
-  return `<details class="block-editor compact-block" data-id="${esc(b.id)}" data-rounds="${b.rounds}" data-default-title="Блок ${index + 1}" open><summary>${dragHandle('block')}<span class="block-caption"></span></summary><div class="editor-body">
+  return `<details class="block-editor compact-block" data-id="${esc(b.id)}" data-rounds="${b.rounds}" data-default-title="Блок ${index + 1}" open><summary>${dragHandle('block')}<span class="block-caption"></span>${favoriteButton(b, 'block')}</summary><div class="editor-body">
     <div class="block-main-fields">${field('block-rounds', 'Проходы блока', b.rounds, 'type="number" min="1" step="1" inputmode="numeric"')}
     <div class="between-rest" ${b.rounds > 1 ? '' : 'hidden'}>${timeField('block-between', 'Отдых между проходами', b.restBetweenCs)}</div></div>
     <div class="block-exercises">${b.exercises.map(e => exerciseHTML(e, b.rounds)).join('')}</div>
-    <button type="button" class="text-link add-element" data-edit="add-exercise">+ Добавить упражнение</button>
+    <div class="favorite-editor-actions"><button type="button" class="text-link add-element" data-edit="add-exercise">+ Добавить упражнение</button><button type="button" class="text-link add-element" data-edit="library-exercise">Из библиотеки</button></div>
     <details class="editor-options"><summary>Настройки блока</summary><div class="form-grid"><div class="technique-field">${field('block-title', 'Название · необязательно', b.title || `Блок ${index + 1}`, 'maxlength="200"')}${presetButtons(BLOCK_TITLE_PRESETS, 'set-block-title', 'Быстрый выбор названия блока')}</div>${timeField('block-after', 'Отдых после блока', b.restAfterCs)}</div><p class="exercise-hint">В конце круга отдых упражнения заменяется паузой между кругами, в конце блока — паузой после блока.</p></details>
     ${tools('block')}</div></details>`;
 }
@@ -64,7 +67,7 @@ export function editorHTML(w, { editing = false } = {}) {
     </div>
     <div id="block-editors">${w.blocks.map(blockHTML).join('')}</div>
     <p id="program-move-status" class="sr-only" role="status"></p>
-    <button type="button" class="button secondary add-element" id="add-block">+ Добавить блок</button>
+    <div class="favorite-editor-actions"><button type="button" class="button secondary add-element" id="add-block">+ Добавить блок</button><button type="button" class="text-link add-element" data-edit="library-block">Из библиотеки</button></div>
     <div class="training-totals"><div id="manual-distance-field">${field('distance', 'Дистанция без блоков, м · необязательно', w.distance ?? '', 'type="number" min="1" max="100000" step="1"')}</div><p id="calculated-distance" class="calculated-total"></p></div>
     <details class="editor-options workout-extra"><summary>Продолжительность и комментарий</summary>
     ${timeField('duration', 'Общая фактическая продолжительность', w.durationCs)}
@@ -76,16 +79,19 @@ export function editorHTML(w, { editing = false } = {}) {
     <button type="submit" class="button primary">${editing ? 'Сохранить изменения' : 'Сохранить'}</button>
     </div></form>`;
 }
-export function mountEditor(w, { today, onSave, onDiscard, persisted = false }) {
+export function mountEditor(w, { today, onSave, onDiscard, persisted = false, getWorkouts = () => [] }) {
   const form = document.querySelector('#workout-form');
   const list = form.querySelector('#block-editors');
   const resultEditors = new Map();
+  const favoriteDrafts = new Map(w.blocks.flatMap(b => [b, ...b.exercises]).map(item => [item.id, favoriteFields(item)]));
+  let closeFavoriteDialog = null;
   const legacy = new Map(w.blocks.flatMap(b => b.exercises.filter(e => e.legacy).map(e => [e.id, e.legacy])));
   const savedBlocks = new Set(persisted ? w.blocks.map(b => b.id) : []);
   const savedExercises = new Set(persisted ? w.blocks.flatMap(b => b.exercises.map(e => e.id)) : []);
   const blocks = () => [...list.children];
   const exercises = b => [...b.querySelector('.block-exercises').children];
   const exerciseHasContent = card => exerciseNeedsDeleteConfirmation({
+    ...favoriteDrafts.get(card.dataset.id),
     distance: val(card, 'exercise-distance'), repeats: val(card, 'exercise-repeats'), style: val(card, 'exercise-style'),
     technique: val(card, 'exercise-technique'), description: val(card, 'exercise-description'),
     plannedTimeCs: val(card, 'exercise-planned'), restAfterCs: val(card, 'exercise-rest'),
@@ -193,7 +199,45 @@ export function mountEditor(w, { today, onSave, onDiscard, persisted = false }) 
     if (!button) return;
     const action = button.dataset.edit;
     const b = button.closest('.block-editor');
-    if (action === 'set-technique' || action === 'set-block-title') {
+    if (action === 'block-favorite' || action === 'exercise-favorite') {
+      event.preventDefault(); event.stopPropagation();
+      const kind = action === 'block-favorite' ? 'block' : 'exercise';
+      const card = kind === 'block' ? b : button.closest('.exercise-editor');
+      const current = favoriteDrafts.get(card.dataset.id) || {};
+      const setFavorite = name => {
+        favoriteDrafts.set(card.dataset.id, favoriteFields(withFavorite(current, name)));
+        const selected = name !== null;
+        button.textContent = selected ? '★' : '☆';
+        button.setAttribute('aria-pressed', String(selected));
+        button.title = selected ? 'Убрать из избранного' : 'Добавить в избранное';
+        button.setAttribute('aria-label', button.title);
+      };
+      if (current.favorite === true) setFavorite(null);
+      else {
+        const item = kind === 'block' ? { title: val(b, 'block-title') || b.dataset.defaultTitle }
+          : { distance: num(card, 'exercise-distance'), repeats: num(card, 'exercise-repeats') || 1, style: val(card, 'exercise-style'), technique: val(card, 'exercise-technique') };
+        closeFavoriteDialog = openFavoriteName(favoriteDefaultName(kind, item), setFavorite);
+      }
+    } else if (action === 'library-block' || action === 'library-exercise') {
+      const kind = action === 'library-block' ? 'block' : 'exercise';
+      closeFavoriteDialog = openFavoriteLibrary({ getWorkouts, kind, onChoose: entry => {
+        if (kind === 'block') {
+          const block = copyBlock(entry.item);
+          list.insertAdjacentHTML('beforeend', blockHTML(block, blocks().length));
+          const card = list.lastElementChild;
+          exercises(card).forEach((e, index) => mountExercise(e, block.exercises[index], block.rounds));
+          card.classList.add('block-duplicate'); update(); reveal(card);
+        } else {
+          if (!b.isConnected) throw new Error('Блок уже удалён.');
+          if (!syncRounds(b)) throw new Error('Проверьте количество проходов блока.');
+          const exercise = copyExercise(entry.item);
+          const items = b.querySelector('.block-exercises');
+          items.insertAdjacentHTML('beforeend', exerciseHTML(exercise, Number(b.dataset.rounds)));
+          mountExercise(items.lastElementChild, exercise, Number(b.dataset.rounds));
+          items.lastElementChild.classList.add('exercise-duplicate'); update(); reveal(items.lastElementChild);
+        }
+      } });
+    } else if (action === 'set-technique' || action === 'set-block-title') {
       const input = action === 'set-block-title' ? b.querySelector('[name="block-title"]')
         : button.closest('.exercise-editor').querySelector('[name="exercise-technique"]');
       input.value = button.dataset.value;
@@ -248,6 +292,7 @@ export function mountEditor(w, { today, onSave, onDiscard, persisted = false }) 
       const parent = card.parentElement;
       if (action.endsWith('-remove')) {
         const needsConfirmation = card === b ? blockNeedsDeleteConfirmation({
+          ...favoriteDrafts.get(b.dataset.id),
           title: val(b, 'block-title'), rounds: val(b, 'block-rounds'),
           restBetweenCs: val(b, 'block-between'), restAfterCs: val(b, 'block-after'),
           badInput: b.querySelector('[name="block-rounds"]').validity.badInput,
@@ -269,6 +314,7 @@ export function mountEditor(w, { today, onSave, onDiscard, persisted = false }) 
   const protection = protectEditor(form, () => JSON.stringify({
     fields: [...form.querySelectorAll('input,select,textarea')].filter(input => !input.closest('.inline-results')).map(input => [input.name, input.value]),
     program: blocks().map(b => [b.dataset.id, exercises(b).map(e => [e.dataset.id, resultEditors.get(e.dataset.id).getDraft()])]),
+    favorites: blocks().flatMap(b => [b, ...exercises(b)]).map(card => [card.dataset.id, favoriteDrafts.get(card.dataset.id) || {}]),
   }), onDiscard);
   form.addEventListener('submit', event => {
     event.preventDefault();
@@ -276,8 +322,10 @@ export function mountEditor(w, { today, onSave, onDiscard, persisted = false }) 
     try {
       if (blocks().some(b => !syncRounds(b) || exercises(b).some(e => !syncRepeats(e)))) return;
       const program = blocks().map((b, i) => ({ id: b.dataset.id, title: val(b, 'block-title').trim() || `Блок ${i + 1}`, rounds: num(b, 'block-rounds'),
+        ...favoriteDrafts.get(b.dataset.id),
         restBetweenCs: time(b, 'block-between'), restAfterCs: time(b, 'block-after'),
         exercises: exercises(b).map(e => ({ id: e.dataset.id, distance: num(e, 'exercise-distance'), repeats: num(e, 'exercise-repeats'), style: val(e, 'exercise-style'),
+          ...favoriteDrafts.get(e.dataset.id),
           technique: val(e, 'exercise-technique'), description: val(e, 'exercise-description'), plannedTimeCs: time(e, 'exercise-planned'), restAfterCs: time(e, 'exercise-rest'),
           ...resultEditors.get(e.dataset.id).read(), ...(legacy.has(e.dataset.id) ? { legacy: legacy.get(e.dataset.id) } : {}),
         })),
@@ -287,5 +335,5 @@ export function mountEditor(w, { today, onSave, onDiscard, persisted = false }) 
       onSave(candidate);
     } catch (reason) { error.textContent = reason.message; error.hidden = false; error.focus(); }
   });
-  return { ...protection, dispose() { dragController.dispose(); protection.dispose(); } };
+  return { ...protection, dispose() { closeFavoriteDialog?.(); dragController.dispose(); protection.dispose(); } };
 }

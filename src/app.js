@@ -11,6 +11,8 @@ import { monthSummaryPage, mountMonthSummary, resetSummaryMonth } from './monthl
 import { summaryAnnouncementMonth } from './monthly-summary.js';
 import { readWorkouts, writeWorkouts, STORAGE_KEY } from './storage.js';
 import { editorHTML, mountEditor, newBlock } from './editor.js';
+import { updateLibraryFavorite } from './favorites.js';
+import { openFavoriteLibrary } from './favorites-ui.js';
 import { resultDraft, resultOverview, resultSlotCount, repetitionSummary, resultsEditorHTML, mountResultsEditor, withExerciseResults, discardHTML, protectEditor, legacyResultsNotice } from './results-editor.js';
 
 const icons = {
@@ -208,7 +210,7 @@ function diary() {
     (!filterSearch || `${w.title} ${w.comment} ${STYLES[w.style] || ''} ${totalDistance(w) || ''} ${exercisesOf(w).map(e => `${e.description} ${e.technique} ${STYLES[e.style]} ${e.distance}`).join(' ')}`.toLocaleLowerCase('ru').includes(filterSearch.toLocaleLowerCase('ru')))));
   const groups = new Map();
   items.forEach(w => { const key = w.date.slice(0, 7); if (!groups.has(key)) groups.set(key, []); groups.get(key).push(w); });
-  return `<div class="diary-toolbar"><div class="diary-inputs"><label class="search-box">${icon('search')}<input id="diary-search" type="search" placeholder="Найти в дневнике" aria-label="Поиск по комментариям, стилю и дистанции" maxlength="200" value="${esc(filterSearch)}"></label><select id="diary-month" aria-label="Месяц тренировок"><option value="">Все месяцы</option>${months.map(key => `<option value="${key}" ${filterMonth === key ? 'selected' : ''}>${monthLabel(key)}</option>`).join('')}</select></div></div>
+  return `<div class="diary-toolbar"><div class="diary-inputs"><label class="search-box">${icon('search')}<input id="diary-search" type="search" placeholder="Найти в дневнике" aria-label="Поиск по комментариям, стилю и дистанции" maxlength="200" value="${esc(filterSearch)}"></label><select id="diary-month" aria-label="Месяц тренировок"><option value="">Все месяцы</option>${months.map(key => `<option value="${key}" ${filterMonth === key ? 'selected' : ''}>${monthLabel(key)}</option>`).join('')}</select></div><button type="button" class="button secondary small diary-library-button" data-action="library">${icon('book')}Библиотека</button></div>
     <div class="diary-count">${items.length} ${plural(items.length, 'запись', 'записи', 'записей')} <span>Всё начинается с одного заплыва</span></div>
     ${items.length ? [...groups].map(([key, entries]) => `<section class="diary-group"><div class="section-intro"><h2>${monthLabel(key)}</h2><span class="muted">${number(entries.reduce((sum, w) => sum + (totalDistance(w) || 0), 0))} м</span></div><div class="panel diary-list">${entries.map(w => workoutRow(w)).join('')}</div></section>`).join('') : `<section class="panel">${emptyState(workouts.length ? 'Таких записей пока нет' : 'Ваша история начинается здесь', workouts.length ? 'Попробуйте другой месяц или поисковый запрос.' : 'Добавляйте тренировки с результатами или просто отмечайте дни, проведённые в бассейне.', workouts.length ? 'reset-filters' : 'add', workouts.length ? 'Сбросить фильтры' : 'Добавить тренировку', 'book')}</section>`}`;
 }
@@ -428,6 +430,7 @@ function showForm(existing = null, initialDate = today, seed = null) {
   openModal(existing ? 'Редактировать тренировку' : 'Новая тренировка', editorHTML(w, { editing: Boolean(existing) }), true);
   activeEditor = mountEditor(w, {
     today: () => today,
+    getWorkouts: () => workouts,
     persisted: Boolean(existing),
     onDiscard: () => closeModal(true),
     onSave: candidate => {
@@ -589,6 +592,9 @@ document.addEventListener('click', event => {
     else toast('Исходная тренировка уже удалена.');
   }
   else if (action === 'close-modal') closeModal();
+  else if (action === 'library') openFavoriteLibrary({ getWorkouts: () => workouts, onChange: (entry, name) => {
+    persist(updateLibraryFavorite(workouts, entry, name)); render();
+  } });
   else if (action === 'detail') showDetail(id);
   else if (action === 'achievement-history') showAchievementHistory(target.dataset.recordKey);
   else if (action === 'history-workout') { if (closeModal()) showDetail(id); }

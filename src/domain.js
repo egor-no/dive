@@ -109,6 +109,15 @@ export function formatCentiseconds(value) {
   const cs = Math.round(value);
   return `${Math.floor(cs / 6000)}:${String(Math.floor(cs / 100) % 60).padStart(2, '0')}.${String(cs % 100).padStart(2, '0')}`;
 }
+export function favoriteFields(input) {
+  const fields = {};
+  if (Object.hasOwn(input, 'favorite')) {
+    if (typeof input.favorite !== 'boolean') throw new Error('Некорректная отметка избранного.');
+    fields.favorite = input.favorite;
+  }
+  if (Object.hasOwn(input, 'favoriteName')) fields.favoriteName = textField(input.favoriteName, 200, 'Название в библиотеке');
+  return fields;
+}
 export function validateExercise(input, rounds = 1) {
   if (!input || !validId(input.id)) throw new Error('Некорректный идентификатор упражнения.');
   const distance = optionalNumber(input.distance ?? null, 100000, 'Дистанция упражнения');
@@ -137,7 +146,7 @@ export function validateExercise(input, rounds = 1) {
     description: textField(input.description, 500, 'Описание'),
     plannedTimeCs: timeValue(input.plannedTimeCs, 'Плановое время'),
     restAfterCs: timeValue(input.restAfterCs, 'Отдых после упражнения'),
-    resultMode: input.resultMode, results,
+    resultMode: input.resultMode, results, ...favoriteFields(input),
   };
   if (input.legacy !== undefined) {
     if (!input.legacy || typeof input.legacy.timed !== 'boolean' || !validId(input.legacy.id)) throw new Error('Некорректные сведения старого задания.');
@@ -170,7 +179,7 @@ export function validateWorkout(input, today = dateKey()) {
         return normalized;
       });
       const normalized = { id: block.id, title: textField(block.title, 200, 'Название блока'), rounds: block.rounds, exercises,
-        restBetweenCs: timeValue(block.restBetweenCs, 'Отдых между кругами'), restAfterCs: timeValue(block.restAfterCs, 'Отдых после блока') };
+        restBetweenCs: timeValue(block.restBetweenCs, 'Отдых между кругами'), restAfterCs: timeValue(block.restAfterCs, 'Отдых после блока'), ...favoriteFields(block) };
       if (!normalized.title) throw new Error('Укажите название блока.');
       if (!Number.isSafeInteger(blockDistance(normalized))) throw new Error('Слишком большая дистанция блока.');
       return normalized;
