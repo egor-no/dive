@@ -19,7 +19,7 @@ export function summaryComparison(data) {
   return `${value > 0 ? '+' : '−'}${percent}% дистанции к прошлому месяцу`;
 }
 
-function text(ctx, value, x, y, size, width, options = {}) {
+export function text(ctx, value, x, y, size, width, options = {}) {
   ctx.save();
   ctx.fillStyle = options.color || C.ink;
   ctx.textAlign = options.align || 'left';
@@ -37,7 +37,7 @@ function favoriteLabels(favorite) {
     totals: `${number(favorite.count)} ${few ? 'раза' : 'раз'} · ${number(favorite.totalDistance)} м` };
 }
 // Keep the full technique, including long words, within each design's reserved area.
-function techniqueText(ctx, value, x, y, size, width, maxLines, lineHeight, options = {}) {
+export function techniqueText(ctx, value, x, y, size, width, maxLines, lineHeight, options = {}) {
   if (!value) return;
   let lines;
   ctx.save();
@@ -62,16 +62,16 @@ function techniqueText(ctx, value, x, y, size, width, maxLines, lineHeight, opti
   ctx.restore();
   lines.forEach((value, index) => text(ctx, value, x, y + index * lineHeight, size, width, { ...options, weight: 400 }));
 }
-function line(ctx, x1, y1, x2, y2, color = C.ink, width = 1) {
+export function line(ctx, x1, y1, x2, y2, color = C.ink, width = 1) {
   ctx.beginPath(); ctx.strokeStyle = color; ctx.lineWidth = width;
   ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
 }
-function circle(ctx, x, y, radius, color, stroke = false, width = 1) {
+export function circle(ctx, x, y, radius, color, stroke = false, width = 1) {
   ctx.beginPath(); ctx.arc(x, y, radius, 0, Math.PI * 2);
   if (stroke) { ctx.strokeStyle = color; ctx.lineWidth = width; ctx.stroke(); }
   else { ctx.fillStyle = color; ctx.fill(); }
 }
-function base(ctx, color, grain) {
+export function base(ctx, color, grain) {
   ctx.fillStyle = color; ctx.fillRect(0, 0, CARD_WIDTH, CARD_HEIGHT);
   // A fixed sequence makes the paper grain deterministic and independent of data.
   let seed = 1970;
@@ -212,9 +212,13 @@ export async function monthCardPNG(canvas, workouts, month, design) {
   await document.fonts.ready;
   const data = monthlySummary(workouts, month);
   renderMonthCard(canvas, data, design);
-  const blob = await new Promise((resolve, reject) => {
-    canvas.toBlob(value => value ? resolve(value) : reject(new Error('Не удалось создать PNG. Попробуйте скачать ещё раз.')), 'image/png');
-  });
+  const blob = await canvasPNG(canvas);
   assertSummaryMonthAvailable(month);
   return { blob, data, filename: `nyrok-${month}-${design}.png` };
+}
+
+export function canvasPNG(canvas) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(value => value ? resolve(value) : reject(new Error('Не удалось создать PNG. Попробуйте скачать ещё раз.')), 'image/png');
+  });
 }

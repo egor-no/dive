@@ -9,6 +9,8 @@ import { achievementsData, achievementHistory, savedRecordNotices } from './achi
 import { createRecordNotifier } from './record-notifier.js';
 import { monthSummaryPage, mountMonthSummary, resetSummaryMonth } from './monthly-page.js';
 import { summaryAnnouncementMonth } from './monthly-summary.js';
+import { canShareWorkout } from './workout-card.js';
+import { workoutShareHTML, mountWorkoutShare } from './workout-share.js';
 import { readWorkouts, writeWorkouts, STORAGE_KEY } from './storage.js';
 import { editorHTML, mountEditor, newBlock } from './editor.js';
 import { updateLibraryFavorite } from './favorites.js';
@@ -37,6 +39,7 @@ const icons = {
   trash: '<path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7"/>',
   download: '<path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/>',
   upload: '<path d="M12 16V4m-5 5 5-5 5 5M4 16v5h16v-5"/>',
+  share: '<path d="M12 15V3m-4 4 4-4 4 4M7 10H4v11h16V10h-3"/>',
   check: '<path d="m5 12 4 4L19 6"/>',
   search: '<circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/>',
 };
@@ -69,6 +72,7 @@ let toastTimer;
 let lastFocus;
 let pendingImport = null;
 let activeEditor = null;
+let activeShare = null;
 const nav = [['dashboard', 'home', 'Обзор'], ['diary', 'book', 'Дневник'], ['stats', 'chart', 'Статистика']];
 
 function toast(message) {
@@ -153,6 +157,8 @@ function journalHeader() {
 }
 function dashboard(stats) {
   const rhythm = regularityText(stats);
+  const todayWorkout = !demo && stats.lastDate === today
+    ? sortedWorkouts(workouts.filter(w => w.date === today && canShareWorkout(w, today)))[0] : null;
   const announcedMonth = storageError ? null : summaryAnnouncementMonth(demo ? realWorkouts : workouts);
   return `${announcedMonth ? `<aside class="month-announcement" aria-labelledby="month-announcement-title"><div class="month-announcement-copy"><p class="journal-label">ВАША ИСТОРИЯ · ${monthLabel(announcedMonth).toLocaleUpperCase('ru-RU')}</p><h2 id="month-announcement-title">${dateLabel(`${announcedMonth}-01`, { month: 'long' })} в воде. Итоги готовы<span>.</span></h2><p>Вспомните свои дистанции и достижения</p></div><span class="month-announcement-wave" aria-hidden="true">${icon('wave')}</span><a href="#month" class="text-link">Посмотреть итоги ${icon('arrow')}</a></aside>` : ''}
     <section class="journal-month" aria-labelledby="month-heading">
@@ -169,7 +175,7 @@ function dashboard(stats) {
     </section>
     <section class="journal-lower${rhythm ? '' : ' without-rhythm'}" aria-label="Календарь и регулярность">
       <article class="journal-calendar"><div class="journal-section-heading"><h2>Дни в воде</h2><span class="legend"><i></i> Тренировка</span></div>${calendar()}</article>
-      ${rhythm ? `<article class="journal-rhythm${rhythm.warm ? ' journal-rhythm--warm' : ''}"><div class="journal-rhythm-copy"><div class="journal-rhythm-heading"><span class="journal-label">Регулярность</span>${icon('wave')}</div><p class="journal-rhythm-tag">${rhythm.tag}</p><h2>${rhythm.title}</h2><p class="journal-rhythm-text">${rhythm.text}</p></div><img class="journal-rhythm-art" src="/src/${rhythm.image}" width="1806" height="871" alt="" aria-hidden="true"></article>` : ''}
+      ${rhythm ? `<article class="journal-rhythm${rhythm.warm ? ' journal-rhythm--warm' : ''}"><div class="journal-rhythm-copy"><div class="journal-rhythm-heading"><span class="journal-label">Регулярность</span>${icon('wave')}</div><p class="journal-rhythm-tag">${rhythm.tag}</p><h2>${todayWorkout ? `<button type="button" class="journal-rhythm-link" data-action="detail" data-id="${esc(todayWorkout.id)}" aria-label="Открыть последнюю сегодняшнюю тренировку"><span>${rhythm.title}</span>${icon('arrow')}</button>` : rhythm.title}</h2><p class="journal-rhythm-text">${rhythm.text}</p>${todayWorkout ? shareWorkoutButton(todayWorkout.id) : ''}</div><img class="journal-rhythm-art" src="/src/${rhythm.image}" width="1806" height="871" alt="" aria-hidden="true"></article>` : ''}
     </section>
     <section class="journal-recent" aria-labelledby="recent-heading"><div class="journal-section-heading"><h2 id="recent-heading">Последние тренировки</h2><a class="text-link" href="#diary">Весь дневник ${icon('arrow')}</a></div>${workouts.length ? `<div class="recent-list">${sortedWorkouts(workouts).slice(0, 3).map(w => workoutRow(w, true)).join('')}</div>` : emptyState('Здесь начинается ваша история', 'Запишите посещение бассейна — даже если не считали метры и минуты.', 'add', 'Записать первый заплыв')}</section>
     ${!workouts.length && !demo ? `<div class="demo-invite"><span>Хотите посмотреть, как оживает дневник?</span><button class="text-link" data-action="demo-on">Открыть пример ${icon('arrow')}</button></div>` : ''}`;
@@ -196,11 +202,15 @@ function workoutRow(w, compact = false) {
   const best = isTimed && personalBests(workouts).some(item => item.id === w.id);
   const duration = totalDuration(w);
   const distance = totalDistance(w);
-  const row = `<button class="workout-row ${compact ? 'compact' : ''}" data-action="detail" data-id="${esc(w.id)}">
+  const title = esc(w.title || (w.style ? STYLES[w.style] : 'Тренировка'));
+  const record = best ? `<span class="record-marker" aria-label="Личный рекорд">${icon('trophy')}</span>` : '';
+  const share = !compact && !demo && w.date === dateKey() && canShareWorkout(w) ? shareWorkoutButton(w.id) : '';
+  const rowTag = compact ? 'button' : 'div';
+  const row = `<${rowTag} class="workout-row ${compact ? 'compact' : ''}" data-action="detail" data-id="${esc(w.id)}">
     ${compact ? `<span class="workout-symbol ${isTimed ? 'timed' : ''}">${icon(isTimed ? 'clock' : 'wave')}</span>` : `<time class="entry-date" datetime="${esc(w.date)}" aria-label="${dateLabel(w.date, { day: 'numeric', month: 'long', year: 'numeric' })}"><span class="entry-day">${w.date.slice(8)}</span><span class="entry-date-caption"><span>${dateLabel(w.date, { month: 'short' }).replace('.', '')}</span><span>${dateLabel(w.date, { weekday: 'short' })}</span></span></time>`}
-    <span class="workout-description"><span class="workout-title">${esc(w.title || (w.style ? STYLES[w.style] : 'Тренировка'))}${best ? `<span class="record-marker" aria-label="Личный рекорд">${icon('trophy')}</span>` : ''}</span><span class="workout-subtitle">${compact ? `${dateLabel(w.date)} · ` : ''}${exercisesOf(w).length} ${plural(exercisesOf(w).length, 'задание', 'задания', 'заданий')}</span>${!compact && w.comment ? `<span class="workout-comment">${esc(w.comment)}</span>` : ''}</span>
-    <span class="workout-numbers${!compact && distance === null ? ' unknown-distance' : ''}"><strong>${!compact && distance !== null ? `${number(distance)} <small>м</small>` : distanceLabel(distance)}</strong><span>${duration !== null ? `${formatCentiseconds(w.durationCs)} мин:сек` : 'В своём ритме'}</span></span>${icon('right', 'row-arrow')}</button>`;
-  return compact ? row : `<div class="diary-entry">${row}${exercisesOf(w).length ? `<details class="exercise-disclosure"><summary>Задания (${exercisesOf(w).length})</summary>${exerciseList(w)}</details>` : ''}</div>`;
+    <span class="workout-description"><span class="workout-title">${compact ? title : `<button type="button" class="workout-title-button" data-action="detail" data-id="${esc(w.id)}">${title}</button>`}${compact ? record : record || share ? `<span class="workout-title-icons">${record}${share}</span>` : ''}</span><span class="workout-subtitle">${compact ? `${dateLabel(w.date)} · ` : ''}${exercisesOf(w).length} ${plural(exercisesOf(w).length, 'задание', 'задания', 'заданий')}</span>${!compact && w.comment ? `<span class="workout-comment">${esc(w.comment)}</span>` : ''}</span>
+    <span class="workout-numbers${!compact && distance === null ? ' unknown-distance' : ''}"><strong>${!compact && distance !== null ? `${number(distance)} <small>м</small>` : distanceLabel(distance)}</strong><span>${duration !== null ? `${formatCentiseconds(w.durationCs)} мин:сек` : 'В своём ритме'}</span></span>${icon('right', 'row-arrow')}</${rowTag}>`;
+  return compact ? row : `<div class="diary-entry"><div class="diary-entry-header">${row}</div>${exercisesOf(w).length ? `<details class="exercise-disclosure"><summary>Задания (${exercisesOf(w).length})</summary>${exerciseList(w)}</details>` : ''}</div>`;
 }
 function diary() {
   const months = [...new Set(workouts.map(w => w.date.slice(0, 7)))].sort().reverse();
@@ -378,6 +388,7 @@ function mountPaceTooltip(root = app) {
   });
 }
 function openModal(title, body, wide = false) {
+  activeShare?.dispose(); activeShare = null;
   recordNotifier.clear();
   hidePaceTooltip();
   activeEditor?.dispose(); activeEditor = null;
@@ -388,15 +399,48 @@ function openModal(title, body, wide = false) {
   dialog.showModal();
   dialog.addEventListener('cancel', event => { event.preventDefault(); closeModal(); });
 }
-function closeModal(force = false) {
+function closeModal(force = false, restoreShare = true) {
   if (!force && activeEditor && !activeEditor.canClose()) return false;
+  const sharing = activeShare;
+  sharing?.dispose(); activeShare = null;
   hidePaceTooltip();
   activeEditor?.dispose(); activeEditor = null;
   modalRoot.querySelector('dialog')?.close();
   modalRoot.innerHTML = '';
+  if (sharing) {
+    lastFocus = sharing.originFocus;
+    if (restoreShare && !force && sharing.returnDialog) {
+      modalRoot.append(sharing.returnDialog);
+      sharing.returnDialog.showModal();
+      sharing.returnFocus?.focus({ preventScroll: true });
+      sharing.returnDialog.scrollTop = sharing.returnScroll;
+      window.scrollTo({ left: sharing.scrollX, top: sharing.scrollY, behavior: 'instant' });
+      return true;
+    }
+  }
   document.body.classList.remove('modal-open');
-  if (lastFocus?.isConnected) lastFocus.focus();
+  if (lastFocus?.isConnected) lastFocus.focus({ preventScroll: true });
+  if (sharing) window.scrollTo({ left: sharing.scrollX, top: sharing.scrollY, behavior: 'instant' });
   return true;
+}
+
+function shareWorkoutButton(id, fromDetail = false) {
+  return `<button type="button" class="icon-button workout-share-button" data-action="share-workout" data-id="${esc(id)}" ${fromDetail ? 'data-from-detail="true"' : ''} title="Поделиться тренировкой" aria-label="Поделиться тренировкой">${icon('share')}</button>`;
+}
+
+function showWorkoutShare(id, fromDetail = false) {
+  if (storageError || demo) return toast('Карточка доступна для сохранённых тренировок вашего дневника.');
+  if (!canShareWorkout(workouts.find(item => item.id === id))) return toast('Тренировка недоступна.');
+  const returnDialog = fromDetail ? modalRoot.querySelector('dialog') : null;
+  const state = { returnDialog, returnScroll: returnDialog?.scrollTop ?? 0, returnFocus: document.activeElement,
+    originFocus: returnDialog ? lastFocus : document.activeElement, scrollX: window.scrollX, scrollY: window.scrollY };
+  // Keep the actual detail DOM (expanded exercises and scroll position), but only one open dialog.
+  if (returnDialog) { returnDialog.close(); returnDialog.remove(); }
+  openModal('Поделиться тренировкой', workoutShareHTML(), true);
+  const dispose = mountWorkoutShare(modalRoot.querySelector('dialog'), {
+    id, getWorkouts: () => workouts, getStorageError: () => storageError,
+  });
+  activeShare = { ...state, dispose };
 }
 function showCreateChoice(initialDate = today, timed = false) {
   openModal('Добавить тренировку', `<p class="modal-subtitle">Начните с пустой формы или возьмите за основу знакомый план.</p>
@@ -506,6 +550,8 @@ function showDetail(id) {
     <div class="detail-comment"><span class="eyebrow">ОБЩИЙ КОММЕНТАРИЙ И САМОЧУВСТВИЕ</span><p>${w.comment ? esc(w.comment) : 'Комментария нет.'}</p></div>
     <button class="text-link" data-action="copy-template" data-id="${esc(w.id)}">${icon('plus')}Создать на основе этой тренировки</button>
     <div class="modal-actions between"><button class="button danger-quiet" data-action="delete" data-id="${esc(w.id)}">${icon('trash')}Удалить</button><button class="button secondary" data-action="edit" data-id="${esc(w.id)}">${icon('edit')}Редактировать</button></div>`);
+  if (!demo && canShareWorkout(w)) modalRoot.querySelector('.modal-heading [data-action="close-modal"]')
+    .insertAdjacentHTML('beforebegin', shareWorkoutButton(w.id, true));
 }
 
 function showDay(date) {
@@ -565,7 +611,7 @@ function download(text, name) {
 function navigate() {
   const target = location.hash.slice(1);
   if (!['dashboard', 'diary', 'stats', 'achievements', 'month'].includes(target)) return;
-  if (!closeModal()) { history.replaceState(null, '', `#${view}`); return; }
+  if (!closeModal(false, false)) { history.replaceState(null, '', `#${view}`); return; }
   if (target === 'stats' && view !== 'stats') recordPreview = null;
   if (target === 'month' && view !== 'month') resetSummaryMonth();
   view = target; render(); window.scrollTo({ top: 0, behavior: 'instant' });
@@ -596,6 +642,7 @@ document.addEventListener('click', event => {
     persist(updateLibraryFavorite(workouts, entry, name)); render();
   } });
   else if (action === 'detail') showDetail(id);
+  else if (action === 'share-workout') { event.preventDefault(); event.stopPropagation(); showWorkoutShare(id, target.dataset.fromDetail === 'true'); }
   else if (action === 'achievement-history') showAchievementHistory(target.dataset.recordKey);
   else if (action === 'history-workout') { if (closeModal()) showDetail(id); }
   else if (action === 'quick-results') showQuickResults(id, target.dataset.exerciseId);

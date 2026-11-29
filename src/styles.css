@@ -234,6 +234,10 @@ button:focus-visible,a:focus-visible,summary:focus-visible { outline-color:var(-
 .journal-rhythm-tag { font-size:10px; color:var(--slate); margin-top:20px; }
 .journal-rhythm h2 { font-family:"Segoe UI",Arial,sans-serif; font-size:21px; font-weight:650; line-height:1.25; letter-spacing:-.4px; margin:7px 0 13px; }
 .journal-rhythm-text { font-size:12px; line-height:1.8; color:var(--slate); max-width:370px; }
+.journal-rhythm-link { display:inline-flex; align-items:center; gap:8px; padding:0; border:0; background:transparent; color:inherit; font:inherit; line-height:inherit; letter-spacing:inherit; text-align:left; }
+.journal-rhythm-link>.icon { width:16px; height:16px; flex-shrink:0; }
+.journal-rhythm-link:hover>span { text-decoration:underline; text-underline-offset:3px; }
+.journal-rhythm-copy>.workout-share-button { display:flex; width:44px; height:44px; margin-top:8px; color:var(--coral); }
 .journal-rhythm-art { pointer-events:none; position:absolute; bottom:0; left:0; display:block; width:100%; height:auto; z-index:-1; }
 .journal-recent>.journal-section-heading { padding:0 0 13px; }
 .journal-recent .recent-list { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; margin:0; }
@@ -378,14 +382,20 @@ button:focus-visible,a:focus-visible,summary:focus-visible { outline-color:var(-
 .diary-page .panel { border:0; border-radius:0; box-shadow:none; background:transparent; }
 .diary-page .diary-list { padding:0; overflow:visible; }
 .diary-page .diary-entry { border-bottom:1px solid var(--line); }
-.diary-page .workout-row { display:grid; grid-template-columns:118px minmax(0,1fr) minmax(100px,24%) 16px; align-items:center; gap:22px; padding:23px 0; border:0; border-radius:0; }
+.modal-heading>.workout-share-button { margin-left:auto; flex-shrink:0; color:var(--coral); }
+.modal-heading:has(>.workout-share-button)>h2 { margin-right:auto; }
+.diary-page .workout-row { display:grid; grid-template-columns:118px minmax(0,1fr) minmax(100px,24%) 16px; align-items:center; gap:22px; padding:23px 0; border:0; border-radius:0; cursor:pointer; }
 .diary-page .workout-row:hover { background:#DEE5E340; }
 .diary-page .entry-date { display:flex; align-items:center; gap:10px; min-width:0; }
 .diary-page .entry-day { font-size:46px; line-height:1; font-weight:750; letter-spacing:-2px; font-variant-numeric:tabular-nums; }
 .diary-page .entry-date-caption { display:flex; flex-direction:column; gap:5px; font-size:11px; line-height:1.3; color:var(--slate); }
 .diary-page .entry-date-caption>span:last-child { font-size:10px; text-transform:uppercase; letter-spacing:1px; }
 .diary-page .workout-description { gap:7px; }
-.diary-page .workout-title { font-size:16px; line-height:1.4; font-weight:600; flex-wrap:wrap; overflow-wrap:anywhere; }
+.diary-page .workout-title { font-size:16px; line-height:1.4; font-weight:600; align-items:center; gap:7px; flex-wrap:nowrap; overflow-wrap:anywhere; }
+.workout-title-button { min-width:0; max-width:100%; padding:0; border:0; background:transparent; color:inherit; font:inherit; line-height:inherit; letter-spacing:inherit; text-align:left; overflow-wrap:anywhere; }
+.workout-title-icons { display:inline-flex; align-items:center; flex-shrink:0; gap:7px; height:18px; }
+.workout-title-icons>.workout-share-button { position:relative; width:18px; height:18px; padding:0; color:var(--coral); }
+.workout-title-icons>.workout-share-button::after { content:""; position:absolute; inset:-5px; }
 .diary-page .workout-subtitle { font-size:11px; line-height:1.5; color:var(--slate); }
 .diary-page .workout-comment { font-size:11px; color:var(--muted); max-width:100%; line-height:1.5; }
 .diary-page .workout-numbers { min-width:0; gap:6px; }
@@ -632,6 +642,7 @@ button:focus-visible,a:focus-visible,summary:focus-visible { outline-color:var(-
 .monthly-share-modal>.modal-heading h2 { font-size:25px; min-width:0; overflow-wrap:anywhere; }
 .monthly-share-modal>.modal-heading .icon-button { flex-shrink:0; width:44px; height:44px; }
 .month-share-content { flex:1 1 auto; min-height:0; overflow:auto; overscroll-behavior:contain; padding:22px 26px; display:grid; grid-template-columns:128px minmax(0,1fr); gap:20px 28px; align-content:start; }
+.month-share-content.workout-share-content { grid-template-columns:minmax(0,1fr); }
 .month-share-subtitle { grid-column:1 / -1; margin:0; font-size:13px; line-height:1.6; color:var(--slate); }
 .month-designs { display:flex; flex-direction:column; gap:12px; }
 .month-design { display:block; width:100%; min-width:0; padding:5px; background:transparent; border:2px solid transparent; border-radius:3px; color:var(--ink); }
@@ -641,6 +652,7 @@ button:focus-visible,a:focus-visible,summary:focus-visible { outline-color:var(-
 .month-design[aria-pressed="true"]>span { color:#A23F30; font-weight:700; }
 .month-card-preview { min-width:0; width:100%; max-width:490px; justify-self:center; align-self:start; background:var(--blue-light); }
 .month-card-preview>canvas { display:block; width:100%; height:auto; aspect-ratio:4 / 5; }
+.workout-share-modal .month-card-preview { width:min(100%,420px,max(120px,calc((100dvh - 270px) * .8))); }
 .month-share-footer>.month-share-error { flex-basis:100%; color:#A23F30; font-size:13px; line-height:1.7; margin:0; }
 .month-share-error[hidden],.month-card-preview[hidden] { display:none; }
 .month-share-footer { flex-shrink:0; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px 16px; padding:14px 26px; border-top:1px solid var(--line); background:var(--paper); }
