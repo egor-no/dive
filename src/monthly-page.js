@@ -1,5 +1,5 @@
 import { dateKey, STYLES, formatCentiseconds } from './domain.js';
-import { latestSummaryMonth, isSummaryMonthAvailable, assertSummaryMonthAvailable, monthlySummary, monthlyReport } from './monthly-summary.js';
+import { latestSummaryMonth, isSummaryMonthAvailable, assertSummaryMonthAvailable, monthlyReport } from './monthly-summary.js';
 import { CARD_DESIGNS, renderMonthCard, monthCardPNG, summaryMonthLabel } from './monthly-card.js';
 import { STYLE_COLORS } from './workout-card.js';
 
@@ -130,7 +130,7 @@ function showMonthDesigns(month, getWorkouts, getStorageError, openModal) {
     if (!dialog.isConnected || !ready || busy) return;
     try {
       if (getStorageError()) throw new Error('Не удалось прочитать дневник. Восстановите данные перед экспортом.');
-      const data = monthlySummary(getWorkouts(), month);
+      const data = monthlyReport(getWorkouts(), month);
       renderMonthCard(preview, data, design);
       for (const button of buttons) {
         const miniature = button.querySelector('canvas');
@@ -144,8 +144,9 @@ function showMonthDesigns(month, getWorkouts, getStorageError, openModal) {
         button.setAttribute('aria-pressed', String(button.dataset.monthDesign === design));
       }
       const favorite = data.favorite;
-      const favoriteDescription = favorite ? ` Любимая дистанция: ${number(favorite.distance)} м, ${STYLES[favorite.style]}${favorite.technique ? ', ' + favorite.technique : ''}. Выполнений: ${favorite.count}, всего ${number(favorite.totalDistance)} м.` : '';
-      preview.setAttribute('aria-label', `${designName(design)}. ${summaryMonthLabel(month)}. Дистанция ${number(data.distance)} м, тренировок ${data.trainingCount}, в среднем ${number(data.averageDistance)} м, новых личных рекордов ${data.newRecords}.${favoriteDescription}`);
+      const favoriteDescription = favorite ? ` Любимая дистанция: ${number(favorite.distance)} м, ${STYLES[favorite.style]}${favorite.technique ? ', ' + favorite.technique : ''}. Выполнений: ${favorite.count}.` : '';
+      const longestDescription = data.longestWorkout ? ` Самая длинная тренировка: ${number(data.longestWorkout.distance)} м.` : '';
+      preview.setAttribute('aria-label', `${designName(design)}. ${summaryMonthLabel(month)}. Дистанция ${number(data.distance)} м, тренировок ${data.trainingCount}, в среднем ${number(data.averageDistance)} м, новых личных рекордов ${data.newRecords}.${favoriteDescription}${longestDescription}`);
       previewWrap.hidden = false; errorBox.hidden = true; download.disabled = false;
     } catch (error) { previewWrap.hidden = true; showError(error); }
     finally { previewWrap.setAttribute('aria-busy', 'false'); }

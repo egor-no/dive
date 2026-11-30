@@ -74,7 +74,7 @@ export function monthlySummary(workouts, month, today = dateKey()) {
   };
 }
 
-// Page-only details: PNG cards continue to use the existing monthlySummary contract.
+// Additional report details shared by the page and PNG cards.
 export function monthlyReport(workouts, month, today = dateKey()) {
   const data = monthlySummary(workouts, month, today);
   const selected = workouts.filter(workout => workout.date.slice(0, 7) === month);

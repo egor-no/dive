@@ -1,4 +1,4 @@
-import { assertSummaryMonthAvailable, monthlySummary } from './monthly-summary.js';
+import { assertSummaryMonthAvailable, monthlyReport } from './monthly-summary.js';
 import { STYLES } from './domain.js';
 
 export const CARD_DESIGNS = ['paper', 'night', 'poster'];
@@ -34,11 +34,12 @@ export function text(ctx, value, x, y, size, width, options = {}) {
 function favoriteLabels(favorite) {
   const few = favorite.count % 10 >= 2 && favorite.count % 10 <= 4 && !(favorite.count % 100 >= 12 && favorite.count % 100 <= 14);
   return { title: `${number(favorite.distance)} м · ${STYLES[favorite.style]}`, technique: favorite.technique,
-    totals: `${number(favorite.count)} ${few ? 'раза' : 'раз'} · ${number(favorite.totalDistance)} м` };
+    totals: `${number(favorite.count)} ${few ? 'раза' : 'раз'}` };
 }
+const longestLabel = data => data.longestWorkout ? `${number(data.longestWorkout.distance)} м` : '—';
 // Keep the full technique, including long words, within each design's reserved area.
 export function techniqueText(ctx, value, x, y, size, width, maxLines, lineHeight, options = {}) {
-  if (!value) return;
+  if (!value) return 0;
   let lines;
   ctx.save();
   do {
@@ -61,6 +62,7 @@ export function techniqueText(ctx, value, x, y, size, width, maxLines, lineHeigh
   } while (true);
   ctx.restore();
   lines.forEach((value, index) => text(ctx, value, x, y + index * lineHeight, size, width, { ...options, weight: 400 }));
+  return lines.length;
 }
 export function line(ctx, x1, y1, x2, y2, color = C.ink, width = 1) {
   ctx.beginPath(); ctx.strokeStyle = color; ctx.lineWidth = width;
@@ -106,6 +108,9 @@ function drawPaper(ctx, data) {
   line(ctx, 405, 682, 405, 931, C.blue);
   text(ctx, `${number(data.averageDistance, 1)} м`, 436, 886, 78, 565, { weight: 700 });
   text(ctx, 'В СРЕДНЕМ ЗА ТРЕНИРОВКУ', 438, 927, 21, 565, { weight: 500 });
+  text(ctx, longestLabel(data), 746, 739, 64, 270, { weight: 700 });
+  text(ctx, 'САМАЯ ДЛИННАЯ', 748, 776, 18, 268, { weight: 500 });
+  text(ctx, 'ТРЕНИРОВКА', 748, 800, 18, 268, { weight: 500 });
   if (data.favorite) {
     const favorite = favoriteLabels(data.favorite);
     line(ctx, 64, 974, 124, 974, C.coral, 2);
@@ -145,16 +150,21 @@ function drawNight(ctx, data) {
     const favorite = favoriteLabels(data.favorite);
     text(ctx, 'ЛЮБИМАЯ ДИСТАНЦИЯ', 411, 707, 19, 420, { color: C.sand, align: 'center', weight: 500 });
     text(ctx, favorite.title, 411, 751, 36, 470, { color: C.paper, align: 'center' });
-    techniqueText(ctx, favorite.technique, 411, 779, 21, 380, 4, 22, { color: C.paper, align: 'center' });
-    text(ctx, favorite.totals, 411, favorite.technique ? 882 : 806, 24, 280, { color: C.sand, align: 'center', weight: 500 });
+    const techniqueLines = techniqueText(ctx, favorite.technique, 411, 779, 21, 380, 4, 22, { color: C.paper, align: 'center' });
+    const disciplineBottom = techniqueLines ? 779 + (techniqueLines - 1) * 22 : 751;
+    text(ctx, favorite.totals, 411, disciplineBottom + 44, 24, 260, { color: C.sand, align: 'center', weight: 500 });
   }
   circle(ctx, 848, 982, 157, C.sand);
   circle(ctx, 848, 982, 173, C.blue, true, 2);
   text(ctx, number(data.newRecords), 848, 987, 107, 235, { family: serif, italic: true, align: 'center' });
   text(ctx, 'НОВЫХ ЛИЧНЫХ', 848, 1032, 19, 242, { align: 'center', weight: 500 });
   text(ctx, 'РЕКОРДОВ', 848, 1061, 19, 242, { align: 'center', weight: 500 });
-  text(ctx, `${number(data.averageDistance, 1)} м`, 64, 1113, 77, 561, { color: C.paper });
-  text(ctx, 'В СРЕДНЕМ ЗА ТРЕНИРОВКУ', 67, 1157, 22, 550, { color: C.sand, weight: 500 });
+  text(ctx, `${number(data.averageDistance, 1)} м`, 64, 1113, 64, 268, { color: C.paper });
+  text(ctx, 'В СРЕДНЕМ', 67, 1157, 19, 265, { color: C.sand, weight: 500 });
+  text(ctx, 'ЗА ТРЕНИРОВКУ', 67, 1182, 19, 265, { color: C.sand, weight: 500 });
+  text(ctx, longestLabel(data), 365, 1113, 52, 262, { color: C.paper });
+  text(ctx, 'САМАЯ ДЛИННАЯ', 367, 1157, 18, 260, { color: C.sand, weight: 500 });
+  text(ctx, 'ТРЕНИРОВКА', 367, 1182, 18, 260, { color: C.sand, weight: 500 });
   line(ctx, 64, 1210, 1016, 1210, C.blue);
   text(ctx, summaryComparison(data) || 'Вдох. Выдох. Ещё одна дорожка.', 64, 1260, 25, 950, { color: C.paper, weight: 400 });
   text(ctx, 'ЛИЧНЫЙ ДНЕВНИК ПЛАВАНИЯ', 64, 1305, 17, 950, { color: C.blue, weight: 500 });
@@ -171,17 +181,25 @@ function drawPoster(ctx, data) {
   text(ctx, number(data.distance), -455, 35, 209, 910, { family: numeral, weight: 900 });
   text(ctx, 'МЕТРОВ / МОЯ ДИСТАНЦИЯ', -449, 104, 25, 880, { weight: 600 });
   ctx.restore();
-  text(ctx, summaryComparison(data) || 'Каждый метр — часть вашей истории.', 64, 723, 25, 950, { weight: 500 });
-  text(ctx, number(data.trainingCount), 54, 947, 199, 493, { family: numeral, weight: 900 });
-  text(ctx, 'ТРЕНИРОВОК', 67, 1000, 30, 480, { weight: 700 });
+  const comparison = summaryComparison(data);
+  if (!comparison) text(ctx, 'Каждый метр — часть вашей истории.', 64, 723, 25, 950, { weight: 500 });
+  text(ctx, number(data.trainingCount), 74, 947, 199, 493, { family: numeral, weight: 900 });
+  text(ctx, 'ТРЕНИРОВОК', 87, 1000, 30, 480, { weight: 700 });
   if (data.favorite) {
     const favorite = favoriteLabels(data.favorite);
     ctx.save(); ctx.translate(640, 790); ctx.rotate(-0.12);
     text(ctx, 'ЛЮБИМАЯ ДИСТАНЦИЯ', 0, 0, 18, 355, { weight: 700 });
     text(ctx, favorite.title, 0, 48, 38, 355, { weight: 800 });
-    techniqueText(ctx, favorite.technique, 0, 82, 22, 355, 4, 24);
-    text(ctx, favorite.totals, 0, favorite.technique ? 204 : 108, 25, 355, { weight: 600 });
-    line(ctx, 0, 235, 355, 235, C.paper, 3);
+    const techniqueLines = techniqueText(ctx, favorite.technique, 0, 82, 22, 355, 4, 24);
+    const countY = techniqueLines ? Math.max(126, 82 + (techniqueLines - 1) * 24 + 34) : 78;
+    text(ctx, favorite.totals, 0, countY, 25, 355, { weight: 600 });
+    const bandY = countY + 24;
+    for (let x = -20; x < 355; x += 14) {
+      const left = Math.max(0, x), right = Math.min(355, x + 20);
+      if (right > left) line(ctx, left, bandY + 20 - (left - x), right, bandY + 20 - (right - x), C.paper, 0.8);
+    }
+    line(ctx, 0, bandY, 355, bandY, C.paper, 1.2);
+    line(ctx, 0, bandY + 20, 355, bandY + 20, C.paper, 1.2);
     ctx.restore();
   } else {
     for (let i = 0; i < 4; i++) {
@@ -191,11 +209,18 @@ function drawPoster(ctx, data) {
     }
   }
   ctx.fillStyle = C.ink; ctx.fillRect(0, 1080, 1080, 270);
-  text(ctx, `${number(data.averageDistance, 1)} м`, 64, 1214, 85, 529, { color: C.paper, weight: 700 });
-  text(ctx, 'В СРЕДНЕМ ЗА ТРЕНИРОВКУ', 67, 1260, 22, 530, { color: C.paper, weight: 500 });
-  line(ctx, 628, 1124, 628, 1290, C.blue);
-  text(ctx, number(data.newRecords), 674, 1214, 96, 340, { color: C.paper, family: serif, italic: true });
-  text(ctx, 'НОВЫХ ЛИЧНЫХ РЕКОРДОВ', 677, 1260, 20, 337, { color: C.paper, weight: 500 });
+  text(ctx, `${number(data.averageDistance, 1)} м`, 64, 1190, 64, 290, { color: C.paper, weight: 700 });
+  text(ctx, 'В СРЕДНЕМ', 67, 1232, 19, 287, { color: C.paper, weight: 500 });
+  text(ctx, 'ЗА ТРЕНИРОВКУ', 67, 1259, 19, 287, { color: C.paper, weight: 500 });
+  line(ctx, 382, 1100, 382, 1266, C.blue);
+  text(ctx, longestLabel(data), 414, 1190, 60, 276, { color: C.paper, weight: 700 });
+  text(ctx, 'САМАЯ ДЛИННАЯ', 416, 1232, 18, 274, { color: C.paper, weight: 500 });
+  text(ctx, 'ТРЕНИРОВКА', 416, 1259, 18, 274, { color: C.paper, weight: 500 });
+  line(ctx, 718, 1100, 718, 1266, C.blue);
+  text(ctx, number(data.newRecords), 750, 1190, 86, 266, { color: C.paper, family: serif, italic: true });
+  text(ctx, 'НОВЫХ ЛИЧНЫХ', 752, 1232, 18, 264, { color: C.paper, weight: 500 });
+  text(ctx, 'РЕКОРДОВ', 752, 1259, 18, 264, { color: C.paper, weight: 500 });
+  if (comparison) text(ctx, comparison, 64, 1324, 25, 950, { color: C.paper, weight: 500 });
 }
 
 export function renderMonthCard(canvas, data, design = 'paper') {
@@ -210,7 +235,7 @@ export function renderMonthCard(canvas, data, design = 'paper') {
 export async function monthCardPNG(canvas, workouts, month, design) {
   // Never trust an old preview or a caller's calculated summary at the export boundary.
   await document.fonts.ready;
-  const data = monthlySummary(workouts, month);
+  const data = monthlyReport(workouts, month);
   renderMonthCard(canvas, data, design);
   const blob = await canvasPNG(canvas);
   assertSummaryMonthAvailable(month);
