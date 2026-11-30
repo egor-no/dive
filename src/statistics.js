@@ -58,6 +58,20 @@ export function favoriteDistances(selected) {
     || name(a).localeCompare(name(b), 'ru-RU')).slice(0, 3);
 }
 
+export function styleDistances(workouts) {
+  const styles = new Map();
+  const addStyle = (style, distance) => {
+    if (distance > 0) styles.set(style, (styles.get(style) || 0) + distance);
+  };
+  for (const workout of workouts) {
+    for (const block of workout.blocks) for (const exercise of block.exercises) {
+      addStyle(exercise.style, blockDistance({ rounds: block.rounds, exercises: [exercise] }));
+    }
+    if (!workout.blocks.length) addStyle(workout.style || 'unknown', workout.distance);
+  }
+  return [...styles].map(([style, distance]) => ({ style, distance }));
+}
+
 export function dailyPaceSeries(workouts, key) {
   const days = new Map();
   for (const result of paceSeries(workouts, key)) {

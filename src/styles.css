@@ -631,6 +631,35 @@ button:focus-visible,a:focus-visible,summary:focus-visible { outline-color:var(-
 .month-summary-facts dt { font-size:12px; line-height:1.7; color:var(--slate); max-width:175px; }
 .month-summary-facts dd { margin:0; font-size:30px; line-height:1.2; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; min-width:0; text-align:right; }
 .month-summary-facts small { font-size:15px; }
+.month-change { display:block; margin-top:5px; color:var(--slate); font-size:12px; font-weight:400; line-height:1.7; letter-spacing:0; }
+.month-change>span { display:block; font-size:11px; }
+.month-training { margin-top:32px; }
+.month-training>h2 { margin:0 0 16px; font-family:var(--display); font-size:26px; font-weight:500; }
+.month-training-facts { display:grid; grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) minmax(0,1.2fr); margin:0; border-top:1px solid var(--ink); border-bottom:1px solid var(--line); }
+.month-training-facts>div { min-width:0; padding:20px 22px; border-left:1px solid var(--line); }
+.month-training-facts>div:first-child { padding-left:0; border-left:0; }
+.month-training-facts>div:last-child { padding-right:0; }
+.month-training-facts dt { color:var(--slate); font-size:11px; line-height:1.7; margin-bottom:12px; }
+.month-training-facts dd { margin:0; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+.month-training-facts strong { font-size:29px; font-weight:650; line-height:1.3; }
+.month-training-facts strong.month-favorite-name { display:block; font-size:18px; }
+.month-training-facts small { font-size:14px; font-weight:400; }
+.month-training-facts dd>span,.month-training-facts time { display:block; margin-top:7px; color:var(--slate); font-size:12px; line-height:1.6; }
+.month-style-chart { padding-top:22px; }
+.month-style-chart h3 { margin:0 0 14px; font-size:13px; font-weight:500; }
+.month-style-bar { display:flex; height:16px; width:100%; overflow:hidden; }
+.month-style-bar>span { flex-shrink:0; }
+.month-style-legend { display:flex; flex-wrap:wrap; gap:12px 25px; list-style:none; padding:0; margin:15px 0 0; }
+.month-style-legend li { display:flex; align-items:center; gap:8px; color:var(--slate); font-size:12px; }
+.month-style-legend i { width:9px; height:9px; flex-shrink:0; }
+.month-style-legend strong { font-weight:500; font-variant-numeric:tabular-nums; }
+.month-styles-empty { color:var(--slate); font-size:12px; line-height:1.8; }
+@media(max-width:760px) {
+  .month-training-facts { grid-template-columns:minmax(0,1fr); }
+  .month-training-facts>div { padding:16px 0; border-left:0; border-bottom:1px solid var(--line); }
+  .month-training-facts>div:last-child { border-bottom:0; }
+  .month-training-facts dt { margin-bottom:7px; }
+}
 .month-summary-empty { color:var(--slate); font-size:13px; line-height:1.8; margin-top:20px; }
 .month-summary-share { display:flex; align-items:center; flex-wrap:wrap; gap:16px 24px; padding-top:26px; }
 .month-summary-share .primary,.monthly-share-modal .primary { background:#B84D3B; color:#FFF9EB; min-height:46px; }

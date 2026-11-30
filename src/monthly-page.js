@@ -1,12 +1,39 @@
 import { dateKey, STYLES, formatCentiseconds } from './domain.js';
-import { latestSummaryMonth, isSummaryMonthAvailable, assertSummaryMonthAvailable, monthlySummary } from './monthly-summary.js';
-import { CARD_DESIGNS, renderMonthCard, monthCardPNG, summaryMonthLabel, summaryComparison } from './monthly-card.js';
+import { latestSummaryMonth, isSummaryMonthAvailable, assertSummaryMonthAvailable, monthlySummary, monthlyReport } from './monthly-summary.js';
+import { CARD_DESIGNS, renderMonthCard, monthCardPNG, summaryMonthLabel } from './monthly-card.js';
+import { STYLE_COLORS } from './workout-card.js';
 
 let selectedMonth = '';
 let refreshShare = null;
 const number = value => new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 }).format(value);
 const designName = design => design[0].toUpperCase() + design.slice(1);
 const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
+
+function monthChange(value, unit = '', context = false) {
+  if (value === undefined || value === null) return '';
+  const magnitude = Math.abs(value);
+  const label = value === 0 ? 'Без изменений' : `${value > 0 ? '+' : '−'}${magnitude < 0.1 ? '<0,1' : number(magnitude)}${unit}`;
+  return `<span class="month-change">${escapeHTML(label)}${context ? '<span>к прошлому месяцу</span>' : ''}</span>`;
+}
+
+function monthTraining(data) {
+  const favorite = data.favorite, longest = data.longestWorkout;
+  const count = favorite?.count ?? 0;
+  const times = count % 10 >= 2 && count % 10 <= 4 && !(count % 100 >= 12 && count % 100 <= 14) ? 'раза' : 'раз';
+  const total = data.styles.reduce((sum, item) => sum + item.distance, 0);
+  const styles = data.styles.map(item => ({ ...item, label: STYLES[item.style] || 'Стиль не указан',
+    percent: item.distance / total * 100 }));
+  const percent = value => `${value < 0.1 ? '<0,1' : number(value)}%`;
+  return `<section class="month-training" aria-labelledby="month-training-heading"><h2 id="month-training-heading">Тренировки месяца</h2>
+    <dl class="month-training-facts">
+      <div><dt>Любимая дистанция</dt><dd>${favorite ? `<strong class="month-favorite-name">${favorite.distance === null ? '—' : number(favorite.distance)} м · ${STYLES[favorite.style]}</strong>${favorite.technique ? `<span>${escapeHTML(favorite.technique)}</span>` : ''}<span>${number(count)} ${times}</span>` : '<strong>—</strong>'}</dd></div>
+      <div><dt>Средний отрезок</dt><dd><strong>${data.averageSegment === null ? '—' : `${number(data.averageSegment)} <small>м</small>`}</strong></dd></div>
+      <div><dt>Самая длинная тренировка</dt><dd><strong>${longest ? `${number(longest.distance)} <small>м</small>` : '—'}</strong>${longest ? `<time datetime="${longest.date}">${new Date(`${longest.date}T12:00:00`).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })}</time>` : ''}</dd></div>
+    </dl>
+    <div class="month-style-chart"><h3>Дистанция по стилям</h3>${styles.length ? `<div class="month-style-bar" role="img" aria-label="${escapeHTML(styles.map(item => `${item.label}: ${percent(item.percent)}`).join('; '))}">${styles.map(item => `<span aria-hidden="true" style="width:${item.percent}%;background:${STYLE_COLORS[item.style]}"></span>`).join('')}</div>
+      <ul class="month-style-legend">${styles.map(item => `<li><i aria-hidden="true" style="background:${STYLE_COLORS[item.style]}"></i><span>${item.label}</span><strong>${escapeHTML(percent(item.percent))}</strong></li>`).join('')}</ul>` : '<p class="month-styles-empty">Пока нет дистанций для распределения по стилям.</p>'}</div>
+  </section>`;
+}
 
 function monthRecords(records) {
   return `<section class="month-records" aria-labelledby="month-records-heading"><h2 id="month-records-heading">Рекорды месяца</h2>
@@ -28,8 +55,7 @@ export function monthSummaryPage(workouts, unreadable = false) {
   const now = dateKey();
   const latest = latestSummaryMonth(now);
   if (!isSummaryMonthAvailable(selectedMonth, now)) selectedMonth = latest;
-  const data = monthlySummary(workouts, selectedMonth, now);
-  const comparison = summaryComparison(data);
+  const data = monthlyReport(workouts, selectedMonth, now);
   const [year, month] = selectedMonth.split('-');
   const years = Array.from({ length: Number(latest.slice(0, 4)) - 1899 }, (_, i) => Number(latest.slice(0, 4)) - i);
   const months = Array.from({ length: 12 }, (_, i) => `${year}-${String(i + 1).padStart(2, '0')}`)
@@ -40,10 +66,11 @@ export function monthSummaryPage(workouts, unreadable = false) {
       <label for="summary-year">Год<select id="summary-year">${years.map(value => `<option value="${value}" ${String(value) === year ? 'selected' : ''}>${value}</option>`).join('')}</select></label>
     </div><p>Итоги открываются в последний день месяца.<br>Последний доступный — ${summaryMonthLabel(latest)}.</p></div>
     <h2 id="summary-month-heading">${summaryMonthLabel(`${year}-${month}`)}</h2>
-    <div class="month-summary-metrics"><div class="month-summary-distance"><p class="journal-label">МЕТРОВ В ВОДЕ</p><div><strong>${number(data.distance)}</strong><span>м</span></div>${comparison ? `<p>${comparison}</p>` : ''}</div>
-    <dl class="month-summary-facts"><div><dt>Тренировок</dt><dd>${number(data.trainingCount)}</dd></div><div><dt>Средняя дистанция за тренировку</dt><dd>${number(data.averageDistance)} <small>м</small></dd></div><div><dt>Новых личных рекордов</dt><dd>${number(data.newRecords)}</dd></div></dl></div>
+    <div class="month-summary-metrics"><div class="month-summary-distance"><p class="journal-label">МЕТРОВ В ВОДЕ</p><div><strong>${number(data.distance)}</strong><span>м</span></div>${monthChange(data.changes?.distance, ' м', true)}</div>
+    <dl class="month-summary-facts"><div><dt>Тренировок</dt><dd>${number(data.trainingCount)}${monthChange(data.changes?.trainingCount)}</dd></div><div><dt>Средняя дистанция за тренировку</dt><dd>${number(data.averageDistance)} <small>м</small>${monthChange(data.changes?.averageDistance, ' м')}</dd></div><div><dt>Новых личных рекордов</dt><dd>${number(data.newRecords)}${monthChange(data.changes?.newRecords)}</dd></div></dl></div>
     ${!data.trainingCount ? '<p class="month-summary-empty">В этом месяце пока нет записей. Итоги с нулевыми показателями тоже можно сохранить.</p>' : ''}
     <div class="month-summary-share"><button class="button primary" id="share-month" ${unreadable ? 'disabled' : ''}>Поделиться итогами <span aria-hidden="true">↗</span></button><p>Три оформления вашей истории.<br>Карточка PNG · 1080 × 1350</p></div>
+    ${monthTraining(data)}
     ${monthRecords(data.records)}
   </section>`;
 }

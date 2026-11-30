@@ -1,5 +1,6 @@
-import { STYLES, dateKey, chronological, totalDistance, blockDistance, exercisesOf, executionSequence,
+import { STYLES, dateKey, chronological, totalDistance, exercisesOf, executionSequence,
   personalBests, recordKey, formatCentiseconds } from './domain.js';
+import { styleDistances } from './statistics.js';
 import { CARD_WIDTH, CARD_HEIGHT, text, techniqueText, line, circle, base, canvasPNG } from './monthly-card.js';
 
 const C = { paper: '#F1EBDD', ink: '#203E50', coral: '#C66A50', blue: '#97B1BB' };
@@ -26,14 +27,6 @@ export function workoutCardData(workouts, id, today = dateKey()) {
   const workout = workouts.find(item => item.id === id);
   if (!canShareWorkout(workout, today)) throw new Error('Сохранённая тренировка за эту дату недоступна.');
   const exercises = exercisesOf(workout);
-  const styles = new Map();
-  const addStyle = (style, distance) => {
-    if (distance > 0) styles.set(style, (styles.get(style) || 0) + distance);
-  };
-  for (const block of workout.blocks) for (const exercise of block.exercises) {
-    addStyle(exercise.style, blockDistance({ rounds: block.rounds, exercises: [exercise] }));
-  }
-  if (!workout.blocks.length) addStyle(workout.style || 'unknown', workout.distance);
   const previous = new Map(personalBests(workouts.filter(item => chronological(item, workout) < 0))
     .map(result => [recordKey(result), result]));
   const bests = personalBests([workout]);
@@ -44,7 +37,7 @@ export function workoutCardData(workouts, id, today = dateKey()) {
   });
   return { id, date: workout.date, title: (workout.title || '').trim(), distance: totalDistance(workout),
     exerciseCount: exercises.length, longest: exercises.reduce((max, exercise) => Math.max(max, exercise.distance || 0), 0) || null,
-    styles: [...styles].map(([style, distance]) => ({ style, distance })),
+    styles: styleDistances([workout]),
     kind: records.length ? 'records' : bests.length ? 'bests' : 'footprint',
     results: records.length ? records : bests, blocks: workout.blocks };
 }

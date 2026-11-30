@@ -1,5 +1,5 @@
-import { dateKey, validDate, monthKey, totalDistance, timedResults, recordKey, paceSeries } from './domain.js';
-import { favoriteDistances } from './statistics.js';
+import { dateKey, validDate, monthKey, totalDistance, blockDistance, sortedWorkouts, timedResults, recordKey, paceSeries } from './domain.js';
+import { favoriteDistances, styleDistances } from './statistics.js';
 
 export function monthLastDay(month) {
   if (!validDate(`${month}-01`)) throw new Error('Выберите корректный месяц и год.');
@@ -71,5 +71,28 @@ export function monthlySummary(workouts, month, today = dateKey()) {
     newRecords, records, previousMonth, previousDistance,
     favorite: favoriteDistances(selected)[0] ?? null,
     distanceChangePercent: previousDistance > 0 ? (distance - previousDistance) / previousDistance * 100 : null,
+  };
+}
+
+// Page-only details: PNG cards continue to use the existing monthlySummary contract.
+export function monthlyReport(workouts, month, today = dateKey()) {
+  const data = monthlySummary(workouts, month, today);
+  const selected = workouts.filter(workout => workout.date.slice(0, 7) === month);
+  const previous = workouts.some(workout => workout.date.slice(0, 7) === data.previousMonth)
+    ? monthlySummary(workouts, data.previousMonth, today) : null;
+  let executionCount = 0, executionDistance = 0;
+  for (const workout of selected) for (const block of workout.blocks) {
+    executionDistance += blockDistance(block);
+    executionCount += block.rounds * block.exercises.reduce((sum, exercise) => sum + (exercise.repeats ?? 1), 0);
+  }
+  const longestWorkout = sortedWorkouts(selected).reduce((longest, workout) => {
+    const distance = totalDistance(workout);
+    return distance > (longest?.distance ?? 0) ? { id: workout.id, date: workout.date, distance } : longest;
+  }, null);
+  return { ...data,
+    changes: previous ? { distance: data.distance - previous.distance, trainingCount: data.trainingCount - previous.trainingCount,
+      averageDistance: data.averageDistance - previous.averageDistance, newRecords: data.newRecords - previous.newRecords } : null,
+    averageSegment: executionCount ? Math.round(executionDistance / executionCount) : null,
+    longestWorkout, styles: styleDistances(selected),
   };
 }
