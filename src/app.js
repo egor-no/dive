@@ -8,7 +8,8 @@ import { statisticsData, dailyPaceSeries, createRecordPreview } from './statisti
 import { achievementsData, achievementHistory, savedRecordNotices, savedWorkoutNotices } from './achievements.js';
 import { createRecordNotifier } from './record-notifier.js';
 import { monthSummaryPage, mountMonthSummary, resetSummaryMonth } from './monthly-page.js';
-import { summaryAnnouncementMonth } from './monthly-summary.js';
+import { yearSummaryPage, mountYearJourney } from './yearly-page.js';
+import { latestSummaryMonth, summaryAnnouncementMonth } from './monthly-summary.js';
 import { canShareWorkout } from './workout-card.js';
 import { workoutShareHTML, mountWorkoutShare } from './workout-share.js';
 import { readWorkouts, writeWorkouts, STORAGE_KEY } from './storage.js';
@@ -58,8 +59,12 @@ let workouts = [];
 let storageError = '';
 try { workouts = readWorkouts(localStorage); }
 catch { storageError = 'Не удалось прочитать сохранённый дневник. Исходные данные не изменены. Откройте «Данные» для восстановления.'; }
-let view = ['dashboard', 'diary', 'stats', 'achievements', 'month'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'dashboard';
+const PREVIEW_REPORT_BANNERS = true; // Временно: false вернёт календарные сроки показа на главной.
+const routes = ['dashboard', 'diary', 'stats', 'achievements', 'month', 'year'];
+let view = routes.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'dashboard';
 let calendarMonth = today.slice(0, 7);
+let reportYear = null;
+let stopYearJourney;
 let demo = false;
 let realWorkouts = [];
 
@@ -118,9 +123,12 @@ function statCard(label, value, unit, caption, symbol, accent = false) {
   return `<article class="stat-card ${accent ? 'accent' : ''}"><div class="stat-label">${label}${icon(symbol)}</div><div class="stat-value">${value}<span>${unit}</span></div><p>${caption}</p></article>`;
 }
 function render() {
+  stopYearJourney?.();
+  stopYearJourney = null;
   const stats = summary(workouts, today);
-  const titles = { dashboard: ['МОЁ ПРОСТРАНСТВО', 'Хороший день для воды'], diary: ['МОЯ ИСТОРИЯ', 'Дневник тренировок'], stats: ['МОЙ ПРОГРЕСС', 'Каждый заплыв имеет значение'], achievements: ['МОЙ ПРОГРЕСС', 'Личные достижения'], month: ['МОЯ ИСТОРИЯ В ЦИФРАХ', 'Месяц в воде'] };
-  const activeNav = ['achievements', 'month'].includes(view) ? 'stats' : view;
+  const titles = { dashboard: ['МОЁ ПРОСТРАНСТВО', 'Хороший день для воды'], diary: ['МОЯ ИСТОРИЯ', 'Дневник тренировок'], stats: ['МОЙ ПРОГРЕСС', 'Каждый заплыв имеет значение'], achievements: ['МОЙ ПРОГРЕСС', 'Личные достижения'], month: ['МОЯ ИСТОРИЯ В ЦИФРАХ', 'Месяц в воде'], year: ['МОЯ ИСТОРИЯ В ЦИФРАХ', 'Год в воде'] };
+  const isReport = view === 'month' || view === 'year';
+  const activeNav = view === 'achievements' || isReport ? 'stats' : view;
   app.innerHTML = `
     <a class="skip-link" href="#main">К содержимому</a>
     <aside class="sidebar">
@@ -132,16 +140,17 @@ function render() {
       <div class="sidebar-bottom"><button class="nav-item" data-action="settings">${icon('settings')}<span>Данные и настройки</span></button><div class="local-label"><span class="status-dot"></span>Хранится на этом устройстве</div></div>
     </aside>
     <main id="main" class="${view === 'dashboard' ? 'journal-page' : view === 'diary' ? 'diary-page' : view === 'achievements' ? 'stats-page achievements-page' : view === 'month' ? 'stats-page monthly-page' : 'stats-page'}" tabindex="-1">
-      ${demo ? `<div class="demo-banner"><span>${view === 'month' ? 'Итоги рассчитаны по вашему дневнику. Демонстрационные записи здесь не используются.' : 'Вы смотрите пример. Эти записи не сохраняются в вашем дневнике.'}</span><button data-action="demo-off">Вернуться к моим данным ${icon('close')}</button></div>` : ''}
+      ${demo ? `<div class="demo-banner"><span>${isReport ? 'Итоги рассчитаны по вашему дневнику. Демонстрационные записи здесь не используются.' : 'Вы смотрите пример. Эти записи не сохраняются в вашем дневнике.'}</span><button data-action="demo-off">Вернуться к моим данным ${icon('close')}</button></div>` : ''}
       ${storageError ? `<div class="error-banner" role="alert">${esc(storageError)} <button data-action="settings">Открыть данные</button></div>` : ''}
       ${legacyResultsNotice(workouts)}
-      ${['achievements', 'month'].includes(view) ? `<a class="text-link achievements-back" href="#stats">${icon('left')}К статистике</a>` : ''}
-      ${view === 'dashboard' ? journalHeader() : `<header class="page-header"><div><p class="eyebrow">${titles[view][0]}</p><h1>${titles[view][1]}<span class="title-dot">.</span></h1><p class="header-date">${view === 'diary' ? 'Место для больших дистанций и маленьких побед.' : view === 'achievements' ? 'Ваши лучшие результаты за всю историю, по сегодняшний день.' : view === 'month' ? 'Соберите пройденный путь в одну историю.' : 'Замечайте изменения, наслаждайтесь процессом.'}</p></div>${view === 'month' ? '' : `<button class="button primary" data-action="add">${icon('plus')}<span>Добавить тренировку</span></button>`}</header>`}
-      ${view === 'dashboard' ? dashboard(stats) : view === 'diary' ? diary() : view === 'achievements' ? achievements() : view === 'month' ? monthSummaryPage(demo ? realWorkouts : workouts, Boolean(storageError)) : statistics()}
+      ${activeNav !== view ? `<a class="text-link achievements-back" href="#stats">${icon('left')}К статистике</a>` : ''}
+      ${view === 'dashboard' ? journalHeader() : `<header class="page-header"><div><p class="eyebrow">${titles[view][0]}</p><h1>${titles[view][1]}<span class="title-dot">.</span></h1><p class="header-date">${view === 'diary' ? 'Место для больших дистанций и маленьких побед.' : view === 'achievements' ? 'Ваши лучшие результаты за всю историю, по сегодняшний день.' : view === 'month' ? 'Соберите пройденный путь в одну историю.' : view === 'year' ? 'Ваши дистанции и личные рекорды за календарный год.' : 'Замечайте изменения, наслаждайтесь процессом.'}</p></div>${isReport ? '' : `<button class="button primary" data-action="add">${icon('plus')}<span>Добавить тренировку</span></button>`}</header>`}
+      ${view === 'dashboard' ? dashboard(stats) : view === 'diary' ? diary() : view === 'achievements' ? achievements() : view === 'month' ? monthSummaryPage(demo ? realWorkouts : workouts, Boolean(storageError)) : view === 'year' ? yearSummaryPage(demo ? realWorkouts : workouts, reportYear, today) : statistics()}
       <footer class="page-footer"><span>НЫРОК <span class="footer-dot">•</span> В своём ритме</span><span>${icon('shield')} Только вы и ваша история</span></footer>
     </main>
     <nav class="mobile-nav" aria-label="Мобильная навигация">${nav.map(([key, symbol, label]) => `<a href="#${key}" class="${activeNav === key ? 'active' : ''}" ${activeNav === key ? `aria-current="${view === key ? 'page' : 'location'}"` : ''}>${icon(symbol)}${label}</a>`).join('')}<button data-action="settings">${icon('settings')}Данные</button></nav>`;
   if (view === 'stats') mountPaceTooltip();
+  if (view === 'year' || view === 'month') stopYearJourney = mountYearJourney(app);
   if (view === 'month') mountMonthSummary(app, { getWorkouts: () => demo ? realWorkouts : workouts, getStorageError: () => storageError, render, openModal, toast });
 }
 function journalHeader() {
@@ -155,12 +164,53 @@ function journalHeader() {
     </div>
   </header>`;
 }
+const calendarBands = [
+  { below: 1000, label: 'Менее 1 000 м' },
+  { below: 2000, label: '1 000–1 999 м' },
+  { below: 2500, label: '2 000–2 499 м' },
+  { below: Infinity, label: 'От 2 500 м' },
+];
+
+const yearOrbits = `<svg class="year-orbits" viewBox="0 0 144 76" fill="none" aria-hidden="true">
+  <circle cx="79" cy="32" r="28" stroke="var(--slate)" stroke-width=".9"/>
+  <ellipse cx="74" cy="34" rx="60" ry="16" transform="rotate(-18 74 34)" stroke="currentColor" stroke-width="1.3"/>
+  <path d="M9 44 53 17 39 44Z" fill="currentColor"/>
+  <circle cx="82" cy="31" r="19" fill="var(--coral)"/>
+  <path d="M-60 0A60 16 0 0 0 60 0" transform="translate(74 34) rotate(-18)" stroke="currentColor" stroke-width="1.3"/>
+  <circle cx="118" cy="10" r="4" fill="currentColor"/>
+  <circle cx="31" cy="15" r="3" fill="var(--coral)"/>
+  <path d="M107 54l11-17m-5 17 11-17m-5 17 11-17m-5 17 11-17" stroke="var(--slate)"/>
+  <path d="M5 60Q16 53 27 60T49 60T71 60T93 60T115 60T137 60M5 67Q16 60 27 67T49 67T71 67T93 67T115 67T137 67" stroke="currentColor" stroke-width="1.6"/>
+</svg>`;
+
+function reportAnnouncements() {
+  const month = PREVIEW_REPORT_BANNERS ? latestSummaryMonth(today)
+    : storageError ? null : summaryAnnouncementMonth(demo ? realWorkouts : workouts, today);
+  const showYear = PREVIEW_REPORT_BANNERS || (today.slice(5, 7) === '01' && Number(today.slice(8)) <= 14);
+  if (!month && !showYear) return '';
+  return `<div class="report-announcements">
+    ${month ? `<aside class="report-announcement month-announcement report-paper" aria-labelledby="month-announcement-title">
+      <div class="report-copy"><p class="journal-label">ВАША ИСТОРИЯ · ${monthLabel(month).toLocaleUpperCase('ru-RU')}</p>
+        <h2 id="month-announcement-title">${dateLabel(`${month}-01`, { month: 'long' })} в воде. Итоги готовы<span>.</span></h2>
+        <p>Вспомните свои дистанции и достижения</p></div>
+      <span class="month-announcement-wave" aria-hidden="true">${icon('wave')}</span>
+      <a href="#month" class="text-link">Посмотреть итоги ${icon('arrow')}</a>
+    </aside>` : ''}
+    ${showYear ? `<aside class="report-announcement year-announcement" aria-labelledby="year-announcement-title">
+      <div class="report-copy"><p class="journal-label">ВАША ИСТОРИЯ · ${Number(today.slice(0, 4)) - 1}</p>
+        <h2 id="year-announcement-title">Год в воде<span>.</span></h2>
+        <p>От первого заплыва до последнего</p></div>
+      ${yearOrbits}
+      <a href="#year" class="text-link">Открыть отчёт ${icon('arrow')}</a>
+    </aside>` : ''}
+  </div>`;
+}
+
 function dashboard(stats) {
   const rhythm = regularityText(stats);
   const todayWorkout = !demo && stats.lastDate === today
     ? sortedWorkouts(workouts.filter(w => w.date === today && canShareWorkout(w, today)))[0] : null;
-  const announcedMonth = storageError ? null : summaryAnnouncementMonth(demo ? realWorkouts : workouts);
-  return `${announcedMonth ? `<aside class="month-announcement" aria-labelledby="month-announcement-title"><div class="month-announcement-copy"><p class="journal-label">ВАША ИСТОРИЯ · ${monthLabel(announcedMonth).toLocaleUpperCase('ru-RU')}</p><h2 id="month-announcement-title">${dateLabel(`${announcedMonth}-01`, { month: 'long' })} в воде. Итоги готовы<span>.</span></h2><p>Вспомните свои дистанции и достижения</p></div><span class="month-announcement-wave" aria-hidden="true">${icon('wave')}</span><a href="#month" class="text-link">Посмотреть итоги ${icon('arrow')}</a></aside>` : ''}
+  return `${reportAnnouncements()}
     <section class="journal-month" aria-labelledby="month-heading">
       <div class="journal-section-heading"><h2 id="month-heading">Этот месяц <span>/ ${dateLabel(`${today.slice(0, 7)}-01`, { month: 'long' })}</span></h2><a href="#stats" class="text-link">Вся статистика ${icon('arrow')}</a></div>
       <div class="journal-metrics">
@@ -174,7 +224,9 @@ function dashboard(stats) {
       </div>
     </section>
     <section class="journal-lower${rhythm ? '' : ' without-rhythm'}" aria-label="Календарь и регулярность">
-      <article class="journal-calendar"><div class="journal-section-heading"><h2>Дни в воде</h2><span class="legend"><i></i> Тренировка</span></div>${calendar()}</article>
+      <article class="journal-calendar"><div class="journal-section-heading"><h2>Дни в воде</h2>
+        <span class="legend"><span>Меньше метров</span>${calendarBands.map(({ label }, index) => `<i class="distance-band-${index}" title="${label}" role="img" aria-label="${label}"></i>`).join('')}<span>Больше метров</span></span>
+      </div>${calendar()}</article>
       ${rhythm ? `<article class="journal-rhythm${rhythm.warm ? ' journal-rhythm--warm' : ''}"><div class="journal-rhythm-copy"><div class="journal-rhythm-heading"><span class="journal-label">Регулярность</span>${icon('wave')}</div><p class="journal-rhythm-tag">${rhythm.tag}</p><h2>${todayWorkout ? `<button type="button" class="journal-rhythm-link" data-action="detail" data-id="${esc(todayWorkout.id)}" aria-label="Открыть последнюю сегодняшнюю тренировку"><span>${rhythm.title}</span>${icon('arrow')}</button>` : rhythm.title}</h2><p class="journal-rhythm-text">${rhythm.text}</p>${todayWorkout ? shareWorkoutButton(todayWorkout.id) : ''}</div><img class="journal-rhythm-art" src="/src/${rhythm.image}" width="1806" height="871" alt="" aria-hidden="true"></article>` : ''}
     </section>
     <section class="journal-recent" aria-labelledby="recent-heading"><div class="journal-section-heading"><h2 id="recent-heading">Последние тренировки</h2><a class="text-link" href="#diary">Весь дневник ${icon('arrow')}</a></div>${workouts.length ? `<div class="recent-list">${sortedWorkouts(workouts).slice(0, 3).map(w => workoutRow(w, true)).join('')}</div>` : emptyState('Здесь начинается ваша история', 'Запишите посещение бассейна — даже если не считали метры и минуты.', 'add', 'Записать первый заплыв')}</section>
@@ -184,18 +236,25 @@ function calendar() {
   const first = new Date(`${calendarMonth}-01T12:00:00`);
   const leading = (first.getDay() + 6) % 7;
   const days = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
-  const counts = new Map();
-  workouts.filter(w => w.date.startsWith(calendarMonth)).forEach(w => counts.set(w.date, (counts.get(w.date) || 0) + 1));
-
+  const visits = new Map();
+  workouts.filter(w => w.date.startsWith(calendarMonth)).forEach(w => {
+    const day = visits.get(w.date) ?? { count: 0, distance: null };
+    const meters = totalDistance(w);
+    day.count++;
+    if (meters != null) day.distance = (day.distance ?? 0) + meters;
+    visits.set(w.date, day);
+  });
 
   return `<div class="calendar-toolbar"><h3>${monthLabel(calendarMonth)}</h3><div><button class="calendar-today" data-action="calendar-today">Сегодня</button><button class="icon-button" data-action="prev-month" aria-label="Предыдущий месяц">${icon('left')}</button><button class="icon-button" data-action="next-month" aria-label="Следующий месяц">${icon('right')}</button></div></div>
     <div class="calendar-grid"><div class="week-label">Пн</div><div class="week-label">Вт</div><div class="week-label">Ср</div><div class="week-label">Чт</div><div class="week-label">Пт</div><div class="week-label weekend">Сб</div><div class="week-label weekend">Вс</div>
     ${Array.from({ length: leading }, () => '<span class="calendar-spacer"></span>').join('')}
     ${Array.from({ length: days }, (_, i) => {
       const key = `${calendarMonth}-${String(i + 1).padStart(2, '0')}`;
-      const count = counts.get(key) || 0;
-      return `<button class="day ${count ? 'has-workout' : ''} ${key === today ? 'today' : ''} ${key > today ? 'future' : ''}" data-action="day" data-date="${key}" ${key === today ? 'aria-current="date"' : ''} aria-label="${dateLabel(key, { day: 'numeric', month: 'long', year: 'numeric' })}, ${count} ${plural(count, 'тренировка', 'тренировки', 'тренировок')}"><span>${i + 1}</span>${count ? `<span class="day-dots">${Array.from({ length: Math.min(count, 3) }, () => '<i></i>').join('')}</span>` : ''}</button>`;
-    }).join('')}</div><div class="calendar-footer"><span>${counts.size} ${plural(counts.size, 'день', 'дня', 'дней')} в воде в этом месяце</span><span>Ваше время для себя</span></div>`;
+      const { count = 0, distance = null } = visits.get(key) ?? {};
+      const band = count ? calendarBands.findIndex(({ below }) => (distance ?? 0) < below) : -1;
+      const tooltip = count ? distanceLabel(distance) + (distance === null ? '' : ' за день') : '';
+      return `<button class="day ${count ? `has-workout distance-band-${band}` : ''} ${key === today ? 'today' : ''} ${key > today ? 'future' : ''}" data-action="day" data-date="${key}" ${key === today ? 'aria-current="date"' : ''} ${tooltip ? `title="${tooltip}"` : ''} aria-label="${dateLabel(key, { day: 'numeric', month: 'long', year: 'numeric' })}, ${count} ${plural(count, 'тренировка', 'тренировки', 'тренировок')}${tooltip ? ', ' + tooltip : ''}"><span>${i + 1}</span>${count ? `<span class="day-dots">${Array.from({ length: Math.min(count, 3) }, () => '<i></i>').join('')}</span>` : ''}</button>`;
+    }).join('')}</div><div class="calendar-footer"><span>${visits.size} ${plural(visits.size, 'день', 'дня', 'дней')} в воде в этом месяце</span><span>Ваше время для себя</span></div>`;
 }
 function workoutRow(w, compact = false) {
   const isTimed = exercisesOf(w).some(exercise => exercise.results.length);
@@ -240,7 +299,30 @@ function statistics() {
   const daily = statsPeriod === 'week';
   const chartRange = daily ? 'Текущая неделя · будущие дни без данных'
     : statsPeriod === 'month' ? `${monthLabel(today.slice(0, 7))} · полные недели пн–вс` : '6 последних календарных месяцев';
-  return `<div class="stats-period"><div class="segmented" role="group" aria-label="Период статистики">${[['week', 'Неделя'], ['month', 'Месяц'], ['all', 'Всё время']].map(([key, label]) => `<button data-action="stats-period" data-value="${key}" class="${statsPeriod === key ? 'selected' : ''}" aria-pressed="${statsPeriod === key}">${label}</button>`).join('')}</div><p>По ${dateLabel(today, { day: 'numeric', month: 'long', year: 'numeric' })} включительно</p><a href="#month" class="text-link month-summary-link">Месяц в воде ${icon('arrow')}</a></div>
+  return `<div class="stats-period"><div class="segmented" role="group" aria-label="Период статистики">${[['week', 'Неделя'], ['month', 'Месяц'], ['all', 'Всё время']].map(([key, label]) => `<button data-action="stats-period" data-value="${key}" class="${statsPeriod === key ? 'selected' : ''}" aria-pressed="${statsPeriod === key}">${label}</button>`).join('')}</div><p>По ${dateLabel(today, { day: 'numeric', month: 'long', year: 'numeric' })} включительно</p>
+    <div class="report-links">
+      <a href="#month" class="report-paper">
+        <svg class="report-mark" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+          <circle cx="16" cy="12" r="9" fill="var(--coral)"/>
+          <g stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+            <path d="M2 18Q9 14 16 18T30 18V23H2Z" fill="var(--white)" stroke="none"/>
+            <path d="M2 18Q9 14 16 18T30 18M2 22Q9 18 16 22T30 22M2 26Q9 22 16 26T30 26"/>
+          </g>
+        </svg>
+        <span>Месяц в воде<small>Итоги месяца</small></span>${icon('arrow')}
+      </a>
+      <a href="#year" class="report-night">
+        <svg class="report-mark" viewBox="0 0 32 32" fill="none" stroke="currentColor" aria-hidden="true">
+          <circle cx="16" cy="16" r="13.5" opacity=".55"/>
+          <circle cx="16" cy="16" r="9.5"/>
+          <ellipse cx="16" cy="16" rx="16.5" ry="5.5" transform="rotate(-32 16 16)"/>
+          <circle cx="16" cy="16" r="2.5" fill="currentColor"/>
+          <circle cx="25" cy="6" r="1.6" fill="currentColor"/>
+        </svg>
+        <span>Год в воде<small>Итоги года</small></span>${icon('arrow')}
+      </a>
+    </div>
+  </div>
     <section class="stats-overview" aria-label="Общие показатели за выбранный период">
     <article class="stats-distance"><h2>Вся дистанция</h2><div class="stats-distance-value">${number(stats.distance / 1000)}<span>км</span></div><p>${stats.unknownDistance ? `${stats.unknownDistance} ${plural(stats.unknownDistance, 'запись', 'записи', 'записей')} без дистанции` : 'Каждый известный метр'}</p></article>
     <div class="stats-facts">
@@ -610,10 +692,11 @@ function download(text, name) {
 }
 function navigate() {
   const target = location.hash.slice(1);
-  if (!['dashboard', 'diary', 'stats', 'achievements', 'month'].includes(target)) return;
+  if (!routes.includes(target)) return;
   if (!closeModal(false, false)) { history.replaceState(null, '', `#${view}`); return; }
   if (target === 'stats' && view !== 'stats') recordPreview = null;
   if (target === 'month' && view !== 'month') resetSummaryMonth();
+  if (target === 'year' && view !== 'year') reportYear = null;
   view = target; render(); window.scrollTo({ top: 0, behavior: 'instant' });
 }
 window.addEventListener('hashchange', navigate);
@@ -668,6 +751,12 @@ document.addEventListener('click', event => {
   else if (action === 'demo-off') { workouts = realWorkouts; demo = false; closeModal(); render(); }
 });
 document.addEventListener('change', event => {
+  if (event.target.id === 'report-year') {
+    reportYear = Number(event.target.value);
+    render();
+    document.querySelector('#report-year')?.focus({ preventScroll: true });
+    return;
+  }
   if (event.target.id === 'diary-month') { filterMonth = event.target.value; render(); document.querySelector('#diary-month')?.focus(); }
   else if (event.target.id === 'pace-selection') { selectedPace = event.target.value; render(); document.querySelector('#pace-selection')?.focus(); }
 });

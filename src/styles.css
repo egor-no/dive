@@ -210,8 +210,12 @@ button:focus-visible,a:focus-visible,summary:focus-visible { outline-color:var(-
 .journal-lower.without-rhythm { grid-template-columns:minmax(0,1fr); }
 .journal-calendar { min-width:0; padding:18px 20px 13px; border:1px solid var(--line); border-radius:4px; }
 .journal-calendar>.journal-section-heading { padding:0 0 2px; }
-.journal-calendar .legend { color:var(--slate); font-size:9px; }
-.journal-calendar .legend i { background:var(--ink); border-radius:50%; width:7px; height:7px; }
+.journal-calendar .distance-band-0 { --day-fill:#b5cdc7; --day-text:var(--ink); }
+.journal-calendar .distance-band-1 { --day-fill:#86a7a0; --day-text:var(--ink); }
+.journal-calendar .distance-band-2 { --day-fill:#527d83; --day-text:var(--white); }
+.journal-calendar .distance-band-3 { --day-fill:var(--ink); --day-text:var(--paper); }
+.journal-calendar .legend { color:var(--slate); font-size:9px; gap:4px; white-space:normal; line-height:1.2; text-align:center; }
+.journal-calendar .legend i { flex:none; background:var(--day-fill); border-radius:1px; width:10px; height:10px; }
 .journal-calendar .calendar-toolbar { margin:15px 0 12px; }
 .journal-calendar .calendar-toolbar h3 { font-size:12px; font-weight:500; }
 .journal-calendar .calendar-today { font-size:10px; color:var(--slate); }
@@ -221,7 +225,7 @@ button:focus-visible,a:focus-visible,summary:focus-visible { outline-color:var(-
 .journal-calendar .day { height:33px; border-radius:3px; color:var(--ink); font-size:11px; }
 .journal-calendar .day:hover { background:#D9E1DC; }
 .journal-calendar .day.future { color:#7D8985; }
-.journal-calendar .day.has-workout { background:var(--ink); color:var(--paper); }
+.journal-calendar .day.has-workout { background:var(--day-fill); color:var(--day-text); }
 .journal-calendar .day.today { border:1px solid var(--coral); box-shadow:inset 0 0 0 1px var(--coral); }
 .journal-calendar .day-dots i { background:var(--blue); }
 .journal-calendar .calendar-footer { border-color:var(--line); color:var(--slate); flex-wrap:wrap; line-height:1.6; padding-top:10px; margin-top:12px; }
@@ -337,7 +341,9 @@ button:focus-visible,a:focus-visible,summary:focus-visible { outline-color:var(-
   .journal-lower { margin:18px 0 24px; gap:16px; }
   .journal-calendar { padding:17px 14px 12px; }
   .journal-calendar .calendar-grid { gap:4px; }
-  .journal-calendar .legend { font-size:8px; }
+  .journal-calendar>.journal-section-heading { gap:8px; }
+  .journal-calendar .journal-section-heading h2 { flex-shrink:0; }
+  .journal-calendar .legend { font-size:8px; gap:3px; }
   .journal-rhythm { margin-left:14px; padding:20px 20px 48px; }
   .journal-rhythm h2 { font-size:20px; }
   .journal-rhythm-text { font-size:11px; }
@@ -592,26 +598,56 @@ button:focus-visible,a:focus-visible,summary:focus-visible { outline-color:var(-
   .favorite-values { grid-column:2; justify-content:space-between; gap:8px 16px; flex-wrap:wrap; }
 }
 
-/* Monthly recap: local, printable editions of the swimming journal. */
-.month-announcement { display:grid; grid-template-columns:minmax(0,1fr) 32px auto; align-items:center; gap:12px 22px; margin-top:22px; margin-bottom:20px; padding:16px 0; border-block:1px solid var(--line); min-width:0;
+/* Report navigation */
+.report-announcements { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; margin:22px 0 20px; }
+.report-paper {
+  color:var(--ink);
   background-color:rgba(252,250,243,.45);
   background-image:repeating-conic-gradient(from 45deg, rgba(232,223,208,.3) 0deg 90deg, rgba(216,205,186,.35) 90deg 180deg);
   background-size:36px 36px;
 }
-.month-announcement-copy { min-width:0; }
-.month-announcement .journal-label { color:var(--slate); font-size:9px; }
-.month-announcement h2 { margin:6px 0; font-family:var(--display); font-size:clamp(20px,2.1vw,27px); line-height:1.25; font-weight:500; overflow-wrap:anywhere; }
-.month-announcement h2::first-letter { text-transform:uppercase; }
-.month-announcement h2>span { color:var(--coral); }
-.month-announcement-copy>p:last-child { color:var(--slate); font-size:12px; line-height:1.6; }
+.report-night { position:relative; isolation:isolate; overflow:hidden; background:#0D2538; color:#F5ECD9; --line:#36566C; --slate:#B6CDD6; --coral:#DEBD82; }
+.report-announcement { position:relative; display:grid; grid-template-columns:minmax(0,1fr) auto clamp(90px,11vw,128px); grid-template-areas:"copy link art"; align-items:center; gap:0 20px; padding:11px 20px; border-block:1px solid var(--line); min-width:0; }
+.report-copy { grid-area:copy; }
+.year-announcement { background:#E6E2D8; color:var(--ink); --coral:#B3543E; }
+.year-orbits,.month-announcement-wave { grid-area:art; justify-self:center; pointer-events:none; }
+.year-orbits { width:100%; height:auto; }
+.report-announcement .journal-label { color:var(--slate); font-size:9px; }
+.year-announcement .journal-label,.year-announcement .text-link { color:#98442F; }
+.report-announcement h2 { margin:4px 0; font-family:var(--display); font-size:clamp(20px,1.8vw,25px); line-height:1.25; font-weight:500; overflow-wrap:anywhere; }
+.report-announcement h2::first-letter { text-transform:uppercase; }
+.report-announcement h2>span { color:var(--coral); }
+.report-copy>p:last-child { color:var(--slate); font-size:12px; line-height:1.6; }
 .month-announcement-wave { color:var(--coral); }
 .month-announcement-wave>.icon { width:32px; height:32px; }
-.month-announcement .text-link { min-height:44px; font-size:12px; justify-self:end; }
-@media(max-width:600px) {
-  .month-announcement { grid-template-columns:minmax(0,1fr) 32px; gap:8px 14px; padding:14px 0; }
-  .month-announcement .text-link { grid-column:1 / -1; justify-self:start; }
+.report-announcement .text-link { grid-area:link; min-height:44px; font-size:12px; justify-self:start; }
+.report-announcement .text-link::after { content:""; position:absolute; inset:0; }
+.report-links { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; width:min(100%,344px); margin-left:auto; }
+.report-links a { display:flex; align-items:center; box-sizing:border-box; width:100%; height:46px; min-width:0; gap:6px; padding:6px 8px; border-block:1px solid var(--line); font-family:var(--display); font-size:14px; }
+.report-links .report-paper { background:var(--white); }
+.report-links .report-mark { width:30px; height:30px; flex:none; }
+.report-links .report-night .report-mark { color:var(--coral); }
+.report-links a>span { flex:1; min-width:0; overflow-wrap:anywhere; line-height:1.15; }
+.report-links small { display:block; margin-top:2px; font:10px/1.2 "Segoe UI",Arial,sans-serif; color:var(--slate); }
+.report-links a:hover { text-decoration:none; }
+.report-links .icon { width:14px; height:14px; flex:none; color:var(--coral); }
+@media(min-width:761px) and (max-width:1100px) {
+  .stats-period>p { order:1; flex-basis:100%; }
 }
-.month-summary-link { margin-left:auto; min-height:44px; white-space:nowrap; }
+@media(max-width:760px) {
+  .report-announcement { grid-template-columns:minmax(0,1fr) clamp(68px,23vw,120px); grid-template-areas:"copy art" "link art"; column-gap:10px; padding:11px 14px 4px; }
+  .report-announcement .text-link { min-height:36px; }
+  .report-links { width:100%; margin-left:0; }
+}
+@media(max-width:400px) {
+  .report-links a { font-size:clamp(12px,3.5vw,14px); padding:6px; gap:4px; }
+  .report-links .report-mark { width:24px; height:24px; }
+}
+@media(max-width:320px) {
+  .report-links a { height:60px; }
+}
+
+/* Monthly recap: local, printable editions of the swimming journal. */
 .month-summary { border-top:1px solid var(--ink); }
 .month-summary-toolbar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:18px 24px; padding:22px 0; border-bottom:1px solid var(--line); }
 .month-summary-selectors { display:flex; gap:14px; min-width:0; }
@@ -704,7 +740,6 @@ button:focus-visible,a:focus-visible,summary:focus-visible { outline-color:var(-
   .month-summary-facts dt { max-width:none; }
 }
 @media(max-width:600px) {
-  .month-summary-link { margin-left:0; }
   .month-summary-toolbar { padding:18px 0; }
   .month-summary-selectors { width:100%; }
   .month-summary-selectors label:first-child { flex:1; min-width:0; }
@@ -719,6 +754,50 @@ button:focus-visible,a:focus-visible,summary:focus-visible { outline-color:var(-
   .month-share-footer { padding:12px 16px; }
   .month-record-list>li { grid-template-columns:minmax(0,1fr); gap:12px; }
   .month-record-values dd { font-size:20px; }
+}
+/* Year in the water */
+.year-summary .month-summary-metrics { padding-top:28px; }
+.year-summary .month-summary-selectors select { min-width:116px; }
+.year-chart { margin:30px 0; }
+.year-chart-heading,.year-chart-key { display:flex; align-items:center; flex-wrap:wrap; gap:10px 22px; }
+.year-chart-heading { justify-content:space-between; margin-bottom:22px; }
+.year-chart h2,.year-journey h2 { margin:0; font:500 26px/1.2 var(--display); }
+.year-chart-key { font-size:11px; color:var(--slate); gap:8px 16px; }
+.year-chart-key span { display:inline-flex; align-items:center; gap:6px; }
+.year-chart-key .year-high::before,.year-chart-key .year-ahead::before { content:""; width:11px; height:11px; background:var(--coral); }
+.year-columns { display:grid; grid-template-columns:repeat(12,minmax(0,1fr)); list-style:none; margin:0; padding:0; }
+.year-columns li { display:grid; grid-template-rows:1fr clamp(120px,13vw,176px) auto; align-items:end; gap:9px; min-width:0; font-size:11px; text-align:center; font-variant-numeric:tabular-nums; }
+.year-column-value { overflow-wrap:anywhere; }
+.year-track { height:100%; display:flex; align-items:flex-end; justify-content:center; border-bottom:1px solid var(--line); background:linear-gradient(var(--line) 1px,transparent 1px) 0 0/100% 50%; }
+.year-track i,.year-columns .year-ahead .year-track::before { width:min(58%,44px); background:var(--slate); }
+.year-columns .year-high .year-track i { background:var(--coral); }
+.year-columns .year-high { font-weight:700; color:#A34935; }
+.year-columns .year-ahead { color:var(--muted); }
+.year-columns .year-ahead .year-track i { display:none; }
+.year-columns .year-ahead .year-track::before,.year-chart-key .year-ahead::before { content:""; background:repeating-linear-gradient(-45deg,transparent 0 4px,#9FB7BE88 4px 5px); }
+.year-columns .year-ahead .year-track::before { height:100%; }
+.year-journey { display:grid; grid-template-areas:"heading waves" "fact waves"; grid-template-columns:minmax(0,1fr) minmax(0,1.16fr); align-items:center; gap:12px 28px; padding:26px 28px; background:var(--white); border-block:1px solid var(--line); }
+.month-records + .year-journey { margin-top:30px; }
+.year-journey-heading { grid-area:heading; }
+.year-journey .journal-label { color:#A34935; margin-bottom:10px; }
+.year-waves { grid-area:waves; display:block; width:100%; color:var(--blue); }
+.year-trail { stroke:var(--ink); }
+.year-waves circle { fill:var(--coral); stroke:var(--white); stroke-width:3px; }
+.year-fact { grid-area:fact; font-size:15px; line-height:1.5; color:var(--ink); overflow-wrap:anywhere; transition:opacity .45s ease; }
+.year-fact>strong { display:block; margin-bottom:6px; font-size:clamp(32px,3.4vw,48px); line-height:1.1; letter-spacing:-.04em; font-variant-numeric:tabular-nums; }
+.year-journey-caption { margin-top:12px; color:#A34935; font:italic 16px/1.4 var(--display); }
+.year-journey.is-waiting .year-fact { opacity:0; transition:none; }
+@media(max-width:940px) {
+  .year-columns { grid-template-columns:repeat(6,minmax(0,1fr)); row-gap:22px; }
+  .year-columns li { grid-template-rows:1fr 96px auto; }
+  .year-journey { grid-template-areas:"heading" "waves" "fact"; grid-template-columns:minmax(0,1fr); padding:21px 18px; gap:16px; }
+  .year-waves { max-width:520px; justify-self:center; }
+}
+@media(max-width:480px) {
+  .year-chart h2,.year-journey h2 { font-size:23px; }
+  .year-chart-key { gap:7px 12px; }
+  .year-columns li { font-size:10px; }
+  .year-summary .month-summary-toolbar { gap:10px; }
 }
 .modal.workout-share-modal { width:min(700px,calc(100% - 24px)); height:760px; }
 .month-share-content.workout-share-content { flex:1 1 0; grid-template-rows:minmax(0,1fr); align-content:stretch; }

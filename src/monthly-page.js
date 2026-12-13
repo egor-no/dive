@@ -2,6 +2,7 @@ import { dateKey, STYLES, formatCentiseconds } from './domain.js';
 import { latestSummaryMonth, isSummaryMonthAvailable, assertSummaryMonthAvailable, monthlyReport } from './monthly-summary.js';
 import { CARD_DESIGNS, renderMonthCard, monthCardPNG, summaryMonthLabel } from './monthly-card.js';
 import { STYLE_COLORS, loadWorkoutCardLogo } from './workout-card.js';
+import { beyondPool } from './yearly-page.js';
 
 let selectedMonth = '';
 let refreshShare = null;
@@ -72,6 +73,7 @@ export function monthSummaryPage(workouts, unreadable = false) {
     <div class="month-summary-share"><button class="button primary" id="share-month" ${unreadable ? 'disabled' : ''}>Поделиться итогами <span aria-hidden="true">↗</span></button><p>Три оформления вашей истории.<br>Карточка PNG · 1080 × 1350</p></div>
     ${monthTraining(data)}
     ${monthRecords(data.records)}
+    ${data.trainingCount ? beyondPool(data.distance, selectedMonth) : ''}
   </section>`;
 }
 
