@@ -1,10 +1,10 @@
 import { assertSummaryMonthAvailable, monthlyReport } from './monthly-summary.js';
 import { STYLES } from './domain.js';
 
-export const CARD_DESIGNS = ['paper', 'night', 'poster'];
+export const CARD_DESIGNS = ['paper', 'night', 'avant-garde'];
 export const CARD_WIDTH = 1080;
 export const CARD_HEIGHT = 1350;
-const C = { paper: '#F3EFE4', ink: '#203B4D', coral: '#C75C48', blue: '#9FB7BE', sand: '#D5BB8F' };
+const C = { paper: '#F3EFE4', ink: '#203B4D', coral: '#C75C48', blue: '#9FB7BE' };
 const sans = '"Segoe UI", Arial, sans-serif';
 const serif = 'Georgia, "Times New Roman", serif';
 const numeral = '"Arial Black", "Segoe UI", Arial, sans-serif';
@@ -82,16 +82,17 @@ export function base(ctx, color, grain) {
   for (let i = 0; i < 6500; i++) ctx.fillRect(next() * CARD_WIDTH, next() * CARD_HEIGHT, 1 + next() * 1.5, 1);
   ctx.restore();
 }
-function masthead(ctx, data, color) {
-  text(ctx, 'нырок.', 64, 94, 49, 250, { family: serif, italic: true, weight: 700, color });
+function masthead(ctx, data, logo, color, rule = color) {
+  if (logo) ctx.drawImage(logo, 64, 44, 64, 64);
+  text(ctx, 'нырок.', logo ? 146 : 64, 94, 49, 230, { family: serif, italic: true, weight: 700, color });
   text(ctx, summaryMonthLabel(data.month).toLocaleUpperCase('ru-RU'), 1016, 87, 25, 575, { align: 'right', color, weight: 500 });
-  line(ctx, 64, 121, 1016, 121, color);
+  line(ctx, 64, 121, 1016, 121, rule);
 }
 
 // PAPER: an open, asymmetric magazine cover with staggered editorial captions.
-function drawPaper(ctx, data) {
+function drawPaper(ctx, data, logo) {
   base(ctx, C.paper, C.ink);
-  masthead(ctx, data, C.ink);
+  masthead(ctx, data, logo, C.ink);
   text(ctx, 'МЕСЯЦ', 64, 233, 91, 560, { weight: 800 });
   text(ctx, 'в воде.', 64, 330, 108, 540, { family: serif, italic: true });
   circle(ctx, 860, 268, 102, C.coral);
@@ -133,110 +134,157 @@ function drawPaper(ctx, data) {
   text(ctx, 'ЛИЧНЫЙ ДНЕВНИК ПЛАВАНИЯ / В СВОЁМ РИТМЕ', 64, 1300, 17, 950, { weight: 500 });
 }
 
-// NIGHT: intersecting pool rings, with measures inside differently scaled circles.
-function drawNight(ctx, data) {
-  base(ctx, C.ink, C.paper);
-  masthead(ctx, data, C.paper);
-  text(ctx, 'МЕСЯЦ В ВОДЕ', 64, 207, 59, 950, { color: C.paper, weight: 700 });
-  for (let i = 0; i < 5; i++) circle(ctx, 411, 626, 294 + i * 18, i % 2 ? C.blue : C.sand, true, 2);
-  circle(ctx, 848, 366, 154, C.coral);
-  circle(ctx, 848, 366, 169, C.coral, true, 2);
-  text(ctx, number(data.trainingCount), 848, 386, 111, 246, { family: numeral, color: C.paper, align: 'center', weight: 800 });
-  text(ctx, 'ТРЕНИРОВОК', 848, 432, 21, 245, { color: C.paper, align: 'center', weight: 500 });
-  text(ctx, number(data.distance), 411, data.favorite ? 560 : 633, data.favorite ? 140 : 156, data.favorite ? 470 : 535, { family: numeral, color: C.paper, align: 'center', weight: 900 });
-  text(ctx, 'МЕТРОВ ЗА МЕСЯЦ', 411, data.favorite ? 614 : 684, 24, 500, { color: C.sand, align: 'center', weight: 500 });
-  line(ctx, 311, data.favorite ? 650 : 729, 511, data.favorite ? 650 : 729, C.sand);
+// NIGHT: a central orbit and two satellites above the water line.
+function drawNight(ctx, data, logo) {
+  const cream = '#F5ECD9', gold = '#DEBD82', blue = '#7FA4B7', dim = '#36566C';
+  base(ctx, '#0B2135', cream);
+  masthead(ctx, data, logo, cream, dim);
+  text(ctx, 'МЕСЯЦ В ВОДЕ', 64, 207, 57, 620, { color: cream, weight: 700 });
+  const arc = (x, y, r, from, to, color, width = 1.5) => {
+    ctx.beginPath(); ctx.strokeStyle = color; ctx.lineWidth = width;
+    ctx.arc(x, y, r, from, to); ctx.stroke();
+  };
+  const cx = 415, cy = 619;
+  for (const radius of [297, 306, 320, 340, 365, 394]) {
+    circle(ctx, cx, cy, radius, radius === 320 ? '#AF966A' : radius === 365 ? blue : dim, true, 1.5);
+  }
+  for (const [r, start, end, dot] of [[394, -1.08, -.38, 11], [340, 1.76, 2.57, 8], [306, 3.48, 4.14, 5]]) {
+    arc(cx, cy, r, start, end, gold, 3);
+    const x = cx + r * Math.cos(start), y = cy + r * Math.sin(start);
+    circle(ctx, x, y, dot, gold);
+    circle(ctx, x, y, dot + 7, gold, true);
+  }
+  for (const [x, y, r] of [[81, 325, 3], [198, 273, 2], [703, 181, 4], [994, 550, 3],
+    [889, 709, 4], [952, 678, 2], [92, 881, 4], [551, 959, 3], [994, 1177, 2]]) {
+    circle(ctx, x, y, r, gold);
+    if (r === 4) {
+      line(ctx, x - 12, y, x + 12, y, gold);
+      line(ctx, x, y - 12, x, y + 12, gold);
+    }
+  }
+
+  const centered = { color: cream, align: 'center' };
+  const caption = { color: gold, weight: 500, align: 'center' };
+  const distanceY = data.favorite ? 563 : 636;
+  text(ctx, number(data.distance), cx, distanceY, 153, data.favorite ? 476 : 536, { ...centered, family: numeral, weight: 900 });
+  text(ctx, 'МЕТРОВ ЗА МЕСЯЦ', cx, distanceY + 55, 23, 432, caption);
   if (data.favorite) {
     const favorite = favoriteLabels(data.favorite);
-    text(ctx, 'ЛЮБИМАЯ ДИСТАНЦИЯ', 411, 707, 19, 420, { color: C.sand, align: 'center', weight: 500 });
-    text(ctx, favorite.title, 411, 751, 36, 470, { color: C.paper, align: 'center' });
-    const techniqueLines = techniqueText(ctx, favorite.technique, 411, 779, 21, 380, 4, 22, { color: C.paper, align: 'center' });
-    const disciplineBottom = techniqueLines ? 779 + (techniqueLines - 1) * 22 : 751;
-    text(ctx, favorite.totals, 411, disciplineBottom + 44, 24, 260, { color: C.sand, align: 'center', weight: 500 });
+    line(ctx, cx - 112, 655, cx - 15, 655, blue);
+    line(ctx, cx + 15, 655, cx + 112, 655, blue);
+    circle(ctx, cx, 655, 5, gold);
+    text(ctx, 'ЛЮБИМАЯ ДИСТАНЦИЯ', cx, 704, 19, 420, caption);
+    text(ctx, favorite.title, cx, 748, 36, 444, centered);
+    const lines = techniqueText(ctx, favorite.technique, cx, 778, 21, 338, 4, 23, centered);
+    text(ctx, favorite.totals, cx, lines ? 822 + (lines - 1) * 23 : 792, 24, 210, caption);
   }
-  circle(ctx, 848, 982, 157, C.sand);
-  circle(ctx, 848, 982, 173, C.blue, true, 2);
-  text(ctx, number(data.newRecords), 848, 987, 107, 235, { family: serif, italic: true, align: 'center' });
-  text(ctx, 'НОВЫХ ЛИЧНЫХ', 848, 1032, 19, 242, { align: 'center', weight: 500 });
-  text(ctx, 'РЕКОРДОВ', 848, 1061, 19, 242, { align: 'center', weight: 500 });
-  text(ctx, `${number(data.averageDistance, 1)} м`, 64, 1113, 64, 268, { color: C.paper });
-  text(ctx, 'В СРЕДНЕМ', 67, 1157, 19, 265, { color: C.sand, weight: 500 });
-  text(ctx, 'ЗА ТРЕНИРОВКУ', 67, 1182, 19, 265, { color: C.sand, weight: 500 });
-  text(ctx, longestLabel(data), 365, 1113, 52, 262, { color: C.paper });
-  text(ctx, 'САМАЯ ДЛИННАЯ', 367, 1157, 18, 260, { color: C.sand, weight: 500 });
-  text(ctx, 'ТРЕНИРОВКА', 367, 1182, 18, 260, { color: C.sand, weight: 500 });
-  line(ctx, 64, 1210, 1016, 1210, C.blue);
-  text(ctx, summaryComparison(data) || 'Вдох. Выдох. Ещё одна дорожка.', 64, 1260, 25, 950, { color: C.paper, weight: 400 });
-  text(ctx, 'ЛИЧНЫЙ ДНЕВНИК ПЛАВАНИЯ', 64, 1305, 17, 950, { color: C.blue, weight: 500 });
+
+  arc(898, 341, 128, 3.42, 6.12, blue);
+  arc(898, 341, 138, 4.08, 5.42, gold, 2);
+  circle(ctx, 898, 203, 7, gold);
+  text(ctx, number(data.trainingCount), 898, 364, 110, 211, { ...centered, family: serif });
+  text(ctx, 'ТРЕНИРОВОК', 898, 409, 20, 225, caption);
+  arc(888, 902, 143, 2.98, 6.45, dim, 2);
+  arc(888, 902, 134, 4.52, 5.95, gold, 2);
+  circle(ctx, 1031, 902, 6, gold);
+  text(ctx, number(data.newRecords), 888, 904, 103, 218, { ...centered, family: serif, italic: true, color: gold });
+  text(ctx, 'НОВЫХ ЛИЧНЫХ', 888, 949, 19, 222, centered);
+  text(ctx, 'РЕКОРДОВ', 888, 976, 19, 222, centered);
+
+  for (let i = 0; i < 5; i++) {
+    ctx.beginPath(); ctx.strokeStyle = i === 0 ? gold : dim; ctx.lineWidth = 1.5;
+    ctx.moveTo(764 + i * 11, 580 + i * 12);
+    ctx.bezierCurveTo(858, 526 + i * 16, 933, 673 + i * 7, 1080, 575 + i * 12); ctx.stroke();
+  }
+  for (let i = 0; i < 7; i++) {
+    ctx.beginPath(); ctx.strokeStyle = i === 1 ? blue : dim; ctx.lineWidth = 1.5;
+    ctx.moveTo(0, 955 + i * 8);
+    ctx.bezierCurveTo(180, 900 + i * 8, 390, 1041 + i * 8, 666, 1006 + i * 8);
+    ctx.bezierCurveTo(875, 980 + i * 9, 941, 1154 + i * 13, 1080, 1102 + i * 12); ctx.stroke();
+  }
+  text(ctx, `${number(data.averageDistance, 1)} м`, 64, 1112, 67, 320, { color: cream });
+  text(ctx, 'В СРЕДНЕМ', 67, 1151, 19, 314, { color: gold, weight: 500 });
+  text(ctx, 'ЗА ТРЕНИРОВКУ', 67, 1177, 19, 314, { color: gold, weight: 500 });
+  text(ctx, longestLabel(data), 440, 1132, 55, 298, { color: cream });
+  text(ctx, 'САМАЯ ДЛИННАЯ', 442, 1167, 18, 296, { color: gold, weight: 500 });
+  text(ctx, 'ТРЕНИРОВКА', 442, 1192, 18, 296, { color: gold, weight: 500 });
+  line(ctx, 64, 1220, 1016, 1220, dim);
+  text(ctx, summaryComparison(data) || 'Вдох. Выдох. Ещё одна дорожка.', 64, 1267, 25, 950, { color: cream, weight: 400 });
+  text(ctx, 'ЛИЧНЫЙ ДНЕВНИК ПЛАВАНИЯ', 64, 1310, 17, 950, { color: blue, weight: 500 });
 }
 
-// POSTER: a diagonal distance band, oversized visits and a contrasting footer.
-function drawPoster(ctx, data) {
-  base(ctx, C.coral, C.paper);
-  masthead(ctx, data, C.ink);
-  text(ctx, 'МЕСЯЦ В ВОДЕ', 64, 208, 82, 950, { weight: 900 });
-  ctx.save(); ctx.translate(540, 472); ctx.rotate(-0.12);
-  ctx.fillStyle = C.paper; ctx.fillRect(-650, -163, 1300, 326);
-  line(ctx, -650, -149, 650, -149, C.ink, 2);
-  text(ctx, number(data.distance), -455, 35, 209, 910, { family: numeral, weight: 900 });
-  text(ctx, 'МЕТРОВ / МОЯ ДИСТАНЦИЯ', -449, 104, 25, 880, { weight: 600 });
+// AVANT-GARDE: the oblique cut separates the distance disc from the smaller figures.
+function drawAvantGarde(ctx, data, logo) {
+  const paper = '#F2E8D3', ink = '#162C40', red = '#B43E2C';
+  const bold = { family: numeral, weight: 900, color: ink };
+  const light = { color: paper, weight: 600 };
+  base(ctx, paper, ink);
+  masthead(ctx, data, logo, ink);
+  ctx.beginPath(); ctx.moveTo(1080, 128); ctx.lineTo(1080, 1350); ctx.lineTo(284, 1350);
+  ctx.fillStyle = ink; ctx.fill();
+  line(ctx, 1044, 155, 265, 1350, red, 10);
+
+  text(ctx, 'МЕСЯЦ В ВОДЕ', 58, 237, 100, 783, bold);
+  for (let x = 862; x < 942; x += 12) line(ctx, x, 237, x + 44, 170, ink, 3);
+  line(ctx, 955, 237, 999, 170, red, 12);
+
+  circle(ctx, 358, 595, 306, red);
+  circle(ctx, 332, 614, 326, ink, true, 3);
+  ctx.save(); ctx.translate(358, 595); ctx.rotate(-.315);
+  ctx.fillStyle = ink; ctx.fillRect(-365, -155, 295, 18);
+  line(ctx, -365, -163, -70, -163, ink, 3);
+  text(ctx, number(data.distance), 0, 24, 177, 530, { ...bold, color: paper, align: 'center' });
+  line(ctx, -202, 55, 202, 55, paper, 2);
+  text(ctx, 'МЕТРОВ / МОЯ ДИСТАНЦИЯ', 0, 99, 23, 445, { ...light, align: 'center' });
   ctx.restore();
-  const comparison = summaryComparison(data);
-  if (!comparison) text(ctx, 'Каждый метр — часть вашей истории.', 64, 723, 25, 950, { weight: 500 });
-  text(ctx, number(data.trainingCount), 74, 947, 199, 493, { family: numeral, weight: 900 });
-  text(ctx, 'ТРЕНИРОВОК', 87, 1000, 30, 480, { weight: 700 });
+
+  text(ctx, number(data.trainingCount), 752, 395, 106, 188, { ...bold, align: 'center' });
+  text(ctx, 'ТРЕНИРОВОК', 752, 441, 21, 168, { color: ink, weight: 800, align: 'center' });
+  circle(ctx, 945, 677, 154, paper, true, 2);
+  circle(ctx, 966, 666, 170, red, true, 5);
+  text(ctx, number(data.newRecords), 930, 675, 111, 180, { ...bold, color: paper, align: 'center' });
+  text(ctx, 'НОВЫХ ЛИЧНЫХ', 930, 721, 20, 206, { ...light, align: 'center' });
+  text(ctx, 'РЕКОРДОВ', 930, 748, 20, 206, { ...light, align: 'center' });
+
   if (data.favorite) {
     const favorite = favoriteLabels(data.favorite);
-    ctx.save(); ctx.translate(640, 790); ctx.rotate(-0.12);
-    text(ctx, 'ЛЮБИМАЯ ДИСТАНЦИЯ', 0, 0, 18, 355, { weight: 700 });
-    text(ctx, favorite.title, 0, 48, 38, 355, { weight: 800 });
-    const techniqueLines = techniqueText(ctx, favorite.technique, 0, 82, 22, 355, 4, 24);
-    const countY = techniqueLines ? Math.max(126, 82 + (techniqueLines - 1) * 24 + 34) : 78;
-    text(ctx, favorite.totals, 0, countY, 25, 355, { weight: 600 });
-    const bandY = countY + 24;
-    for (let x = -20; x < 355; x += 14) {
-      const left = Math.max(0, x), right = Math.min(355, x + 20);
-      if (right > left) line(ctx, left, bandY + 20 - (left - x), right, bandY + 20 - (right - x), C.paper, 0.8);
-    }
-    line(ctx, 0, bandY, 355, bandY, C.paper, 1.2);
-    line(ctx, 0, bandY + 20, 355, bandY + 20, C.paper, 1.2);
-    ctx.restore();
+    text(ctx, 'ЛЮБИМАЯ ДИСТАНЦИЯ', 64, 979, 20, 397, { color: red, weight: 800 });
+    text(ctx, favorite.title, 64, 1031, 38, 368, { color: ink, weight: 800 });
+    const lines = techniqueText(ctx, favorite.technique, 64, 1066, 22, 308, 4, 24, { color: ink });
+    text(ctx, favorite.totals, 64, lines ? 1104 + (lines - 1) * 24 : 1076, 27, 270, { color: ink, weight: 700 });
   } else {
     for (let i = 0; i < 4; i++) {
-      ctx.beginPath(); ctx.strokeStyle = C.paper; ctx.lineWidth = 17;
-      ctx.moveTo(625, 833 + i * 42);
-      ctx.bezierCurveTo(758, 736 + i * 42, 842, 940 + i * 42, 1088, 811 + i * 42); ctx.stroke();
+      line(ctx, 64, 1039 + i * 36, 403 - i * 23, 966 + i * 41, i === 0 ? red : ink, 15);
     }
   }
-  ctx.fillStyle = C.ink; ctx.fillRect(0, 1080, 1080, 270);
-  text(ctx, `${number(data.averageDistance, 1)} м`, 64, 1190, 64, 290, { color: C.paper, weight: 700 });
-  text(ctx, 'В СРЕДНЕМ', 67, 1232, 19, 287, { color: C.paper, weight: 500 });
-  text(ctx, 'ЗА ТРЕНИРОВКУ', 67, 1259, 19, 287, { color: C.paper, weight: 500 });
-  line(ctx, 382, 1100, 382, 1266, C.blue);
-  text(ctx, longestLabel(data), 414, 1190, 60, 276, { color: C.paper, weight: 700 });
-  text(ctx, 'САМАЯ ДЛИННАЯ', 416, 1232, 18, 274, { color: C.paper, weight: 500 });
-  text(ctx, 'ТРЕНИРОВКА', 416, 1259, 18, 274, { color: C.paper, weight: 500 });
-  line(ctx, 718, 1100, 718, 1266, C.blue);
-  text(ctx, number(data.newRecords), 750, 1190, 86, 266, { color: C.paper, family: serif, italic: true });
-  text(ctx, 'НОВЫХ ЛИЧНЫХ', 752, 1232, 18, 264, { color: C.paper, weight: 500 });
-  text(ctx, 'РЕКОРДОВ', 752, 1259, 18, 264, { color: C.paper, weight: 500 });
-  if (comparison) text(ctx, comparison, 64, 1324, 25, 950, { color: C.paper, weight: 500 });
+
+  text(ctx, `${number(data.averageDistance, 1)} м`, 640, 924, 68, 376, { ...bold, color: paper });
+  text(ctx, 'В СРЕДНЕМ', 644, 966, 20, 345, light);
+  text(ctx, 'ЗА ТРЕНИРОВКУ', 644, 993, 20, 345, light);
+  text(ctx, longestLabel(data), 520, 1104, 62, 346, { ...bold, color: paper });
+  text(ctx, 'САМАЯ ДЛИННАЯ', 524, 1145, 20, 340, light);
+  text(ctx, 'ТРЕНИРОВКА', 524, 1172, 20, 340, light);
+  circle(ctx, 1072, 1110, 110, red);
+  for (let x = 877; x < 1074; x += 13) line(ctx, x, 1203, x + 100, 1050, paper, 2);
+  line(ctx, 400, 1240, 1016, 1240, paper, 2);
+  text(ctx, summaryComparison(data) || 'Каждый метр — часть вашей истории.', 1016, 1301, 25, 616,
+    { ...light, align: 'right', weight: 500 });
 }
 
-export function renderMonthCard(canvas, data, design = 'paper') {
+export function renderMonthCard(canvas, data, design = 'paper', logo) {
   assertSummaryMonthAvailable(data.month);
   if (!CARD_DESIGNS.includes(design)) throw new Error('Выберите один из трёх вариантов оформления.');
   canvas.width = CARD_WIDTH; canvas.height = CARD_HEIGHT;
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Браузер не поддерживает создание карточки. Попробуйте другой браузер.');
-  ({ paper: drawPaper, night: drawNight, poster: drawPoster })[design](ctx, data);
+  ({ paper: drawPaper, night: drawNight, 'avant-garde': drawAvantGarde })[design](ctx, data, logo);
 }
 
-export async function monthCardPNG(canvas, workouts, month, design) {
+export async function monthCardPNG(canvas, workouts, month, design, logo) {
   // Never trust an old preview or a caller's calculated summary at the export boundary.
   await document.fonts.ready;
   const data = monthlyReport(workouts, month);
-  renderMonthCard(canvas, data, design);
+  renderMonthCard(canvas, data, design, logo);
   const blob = await canvasPNG(canvas);
   assertSummaryMonthAvailable(month);
   return { blob, data, filename: `nyrok-${month}-${design}.png` };

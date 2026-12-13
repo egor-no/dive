@@ -92,7 +92,7 @@ function recordingCanvas() {
     font: '20px sans-serif', save() {}, restore() {}, beginPath() {}, stroke() {}, fill() {},
     moveTo(x, y) { this.start = { x, y }; },
     lineTo(x, y) { lines.push({ start: this.start, end: { x, y } }); },
-    bezierCurveTo() {}, arc() {},
+    bezierCurveTo() {}, arc() {}, translate() {}, rotate() {},
     drawImage(image, x, y, w, h) { images.push({ image, x, y, w, h }); },
     fillRect(x, y, w, h) { rectangles.push({ x, y, w, h, color: this.fillStyle }); },
     measureText(value) { return { width: [...String(value)].length * Number(this.font.match(/([\d.]+)px/)[1]) * .6 }; },
@@ -132,12 +132,33 @@ test('one shared renderer draws all three variants within 1080×1350 with matchi
 test('large result lists fit the card with an explicit remaining count', () => {
   const styles = ['freestyle', 'breaststroke', 'backstroke', 'butterfly', 'medley', 'mixed'];
   const chosen = workout(TODAY, Array.from({ length: 20 }, (_, i) => timed(5000 + i, { distance: 25 * (i + 1), style: styles[i % styles.length], technique: 'Длинное уточнение '.repeat(10) })));
-  const data = workoutCardData([chosen], chosen.id, TODAY), output = recordingCanvas();
-  renderWorkoutCard(output.canvas, data, LOGO);
+  const data = workoutCardData([chosen], chosen.id, TODAY);
   assert.equal(data.results.length, 20);
-  assert.ok(output.written.some(item => item.value === 'Ещё 15 · все результаты в дневнике'));
-  assert.ok(output.written.find(item => item.value.startsWith('Ещё 15')).y <= 1246);
-  assert.ok(output.written.every(item => item.y <= 1350));
+  for (const design of ['paper', 'night', 'avant-garde']) {
+    const output = recordingCanvas();
+    renderWorkoutCard(output.canvas, data, LOGO, design);
+    assert.ok(output.written.some(item => item.value === 'Ещё 15 · все результаты в дневнике'));
+    assert.ok(output.written.find(item => item.value.startsWith('Ещё 15')).y <= 1246);
+    assert.ok(output.written.every(item => item.y <= 1350));
+  }
+});
+
+test('Night and Avant-garde share the footprint scale, height limit and stroke colors with their legends', () => {
+  const chosen = workout(TODAY, [exercise({ distance: 100, repeats: 90 })]);
+  const data = workoutCardData([chosen], chosen.id, TODAY);
+  for (const design of ['night', 'avant-garde']) {
+    const output = recordingCanvas();
+    renderWorkoutCard(output.canvas, data, LOGO, design);
+    assert.deepEqual([output.canvas.width, output.canvas.height], [1080, 1350]);
+    assert.ok(output.written.some(item => item.value === (design === 'night' ? 'МОЯ ДИСТАНЦИЯ' : 'В воду!')));
+    const bar = output.rectangles.findLast(item => item.h === 26 && item.w === 952);
+    const top = output.written.find(item => item.value === 'ОТПЕЧАТОК ТРЕНИРОВКИ').y + 60;
+    const pieces = output.rectangles.filter(item => item.y >= top && item.h > 2);
+    assert.equal(pieces.length, 90);
+    assert.equal(new Set(pieces.map(item => item.y)).size, 6);
+    assert.ok(pieces.every(item => item.w === 100 * (952 / 1500) - 3 && item.y + item.h <= 1205.001));
+    assert.ok(pieces.every(item => item.color === bar.color));
+  }
 });
 
 test('PNG uses fresh saved data and the existing PNG encoder, including encoder failures', async () => {
@@ -157,6 +178,15 @@ test('PNG uses fresh saved data and the existing PNG encoder, including encoder 
     assert.equal(calls, 1); assert.equal(result.blob, blob);
     assert.equal(result.data.distance, 50); assert.match(result.filename, /^nyrok-workout-2020-01-01-/);
     assert.match(output.images[0].image.url, /\/src\/nyrok-logo\.svg$/);
+    for (const design of ['night', 'avant-garde']) {
+      const preview = recordingCanvas();
+      renderWorkoutCard(preview.canvas, result.data, LOGO, design);
+      const download = recordingCanvas();
+      download.canvas.toBlob = output.canvas.toBlob;
+      const png = await workoutCardPNG(download.canvas, () => [chosen], chosen.id, design);
+      assert.ok(png.filename.endsWith(`-${design}.png`));
+      assert.deepEqual(download.written, preview.written);
+    }
     await assert.rejects(canvasPNG({ toBlob: callback => callback(null) }), /Не удалось создать PNG/);
   } finally {
     if (originalDocument === undefined) delete globalThis.document; else globalThis.document = originalDocument;

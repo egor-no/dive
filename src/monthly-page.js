@@ -1,7 +1,7 @@
 import { dateKey, STYLES, formatCentiseconds } from './domain.js';
 import { latestSummaryMonth, isSummaryMonthAvailable, assertSummaryMonthAvailable, monthlyReport } from './monthly-summary.js';
 import { CARD_DESIGNS, renderMonthCard, monthCardPNG, summaryMonthLabel } from './monthly-card.js';
-import { STYLE_COLORS } from './workout-card.js';
+import { STYLE_COLORS, loadWorkoutCardLogo } from './workout-card.js';
 
 let selectedMonth = '';
 let refreshShare = null;
@@ -100,9 +100,8 @@ export function mountMonthSummary(root, { getWorkouts, getStorageError, render, 
 }
 
 function showMonthDesigns(month, getWorkouts, getStorageError, openModal) {
-  openModal('Поделиться итогами', `<div class="month-share-content">
-    <p class="month-share-subtitle">${summaryMonthLabel(month)} · выберите оформление</p>
-    <div class="month-designs" role="group" aria-label="Оформление карточки">${CARD_DESIGNS.map(design => `<button type="button" class="month-design" data-month-design="${design}" aria-pressed="${design === 'paper'}"><canvas aria-hidden="true"></canvas><span>${designName(design)}</span></button>`).join('')}</div>
+  openModal('Поделиться итогами', `<div class="month-share-content workout-share-content">
+    <div class="month-designs" role="group" aria-label="${summaryMonthLabel(month)} · выберите оформление">${CARD_DESIGNS.map(design => `<button type="button" class="month-design" data-month-design="${design}" aria-pressed="${design === 'paper'}"><canvas aria-hidden="true"></canvas><span>${designName(design)}</span></button>`).join('')}</div>
     <div class="month-card-preview" aria-busy="true"><canvas id="month-card-canvas" role="img" aria-label="Предпросмотр итогов месяца"></canvas></div>
   </div>
   <div class="month-share-footer">
@@ -111,7 +110,7 @@ function showMonthDesigns(month, getWorkouts, getStorageError, openModal) {
     <p class="sr-only" id="month-card-announcement" role="status"></p>
   </div>`, true);
   const dialog = document.querySelector('#modal-root dialog');
-  dialog.classList.add('monthly-share-modal');
+  dialog.classList.add('monthly-share-modal', 'workout-share-modal');
   const preview = dialog.querySelector('#month-card-canvas');
   const previewWrap = dialog.querySelector('.month-card-preview');
   const errorBox = dialog.querySelector('.month-share-error');
@@ -119,6 +118,7 @@ function showMonthDesigns(month, getWorkouts, getStorageError, openModal) {
   const buttons = [...dialog.querySelectorAll('[data-month-design]')];
   const announcement = dialog.querySelector('#month-card-announcement');
   let design = 'paper';
+  let logo;
   let ready = false;
   let busy = false;
 
@@ -131,12 +131,12 @@ function showMonthDesigns(month, getWorkouts, getStorageError, openModal) {
     try {
       if (getStorageError()) throw new Error('Не удалось прочитать дневник. Восстановите данные перед экспортом.');
       const data = monthlyReport(getWorkouts(), month);
-      renderMonthCard(preview, data, design);
+      renderMonthCard(preview, data, design, logo);
       for (const button of buttons) {
         const miniature = button.querySelector('canvas');
         // Miniatures use the same full-size renderer, then a compact backing canvas.
         const source = document.createElement('canvas');
-        renderMonthCard(source, data, button.dataset.monthDesign);
+        renderMonthCard(source, data, button.dataset.monthDesign, logo);
         miniature.width = 216; miniature.height = 270;
         const ctx = miniature.getContext('2d');
         if (!ctx) throw new Error('Не удалось создать предпросмотр карточки.');
@@ -159,14 +159,16 @@ function showMonthDesigns(month, getWorkouts, getStorageError, openModal) {
     refresh();
     announcement.textContent = `Выбрано оформление ${designName(design)}.`;
   });
-  document.fonts.ready.then(() => { ready = true; refresh(); }).catch(showError);
+  Promise.all([document.fonts.ready, loadWorkoutCardLogo()]).then(([, image]) => {
+    logo = image; ready = true; refresh();
+  }).catch(showError);
   download.addEventListener('click', async () => {
     if (busy || !ready) return;
     busy = true; download.disabled = true; download.textContent = 'Готовим PNG…';
     buttons.forEach(button => { button.disabled = true; });
     try {
       if (getStorageError()) throw new Error('Не удалось прочитать дневник. Восстановите данные перед экспортом.');
-      const { blob, filename } = await monthCardPNG(preview, getWorkouts(), month, design);
+      const { blob, filename } = await monthCardPNG(preview, getWorkouts(), month, design, logo);
       if (!dialog.isConnected) return;
       const url = URL.createObjectURL(blob);
       try {
