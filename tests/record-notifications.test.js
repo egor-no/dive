@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { savedRecordNotices } from '../src/achievements.js';
+import { savedRecordNotices, savedWorkoutNotices } from '../src/achievements.js';
 import { personalBests, recordKey } from '../src/domain.js';
 import { resultDraft, withExerciseResults } from '../src/results-editor.js';
 
@@ -145,4 +145,58 @@ test('loading identical history, future workouts and saves without new measured 
   const noTime = workout(TODAY, [block([exercise([], { plannedTimeCs: 5000 })])]);
   assert.deepEqual(notices([old], [old, noTime], noTime.id), []);
   assert.deepEqual(notices([old], [], old.id), []);
+});
+
+const added = (before, saved, today = TODAY) =>
+  savedWorkoutNotices(before, [...before, saved], saved.id, today);
+
+test('monthly distance needs a known maximum and a strict increase, including untimed repeats', () => {
+  const saved = workout(TODAY, [block([exercise([], { repeats: 2 })], 4)]);
+  const prior = distance => workout(TODAY, [], { distance });
+  assert.deepEqual(added([], saved), []);
+  assert.deepEqual(added([prior(null)], saved), []);
+  assert.deepEqual(added([prior(800)], saved), []);
+  assert.deepEqual(added([prior(850), prior(600)], saved), []);
+  const future = workout('2026-11-18', [], { distance: 2000, status: 'PLANNED' });
+  assert.deepEqual(added([prior(700), future, prior(600)], saved),
+    [{ kind: 'longest-month', distance: 800, previousDistance: 700 }]);
+});
+
+test('year needs an earlier month in the same year and replaces only a strict monthly win', () => {
+  const earlier = workout('2026-09-30', [], { distance: 1200 });
+  const recent = workout('2026-11-15', [], { distance: 600 });
+  const lastYear = workout('2025-12-31', [], { distance: 3000 });
+  const saved = workout(TODAY, [], { distance: 1300 });
+  const annual = [{ kind: 'longest-year', distance: 1300, previousDistance: 1200 }];
+  assert.deepEqual(added([earlier, lastYear], saved), annual);
+  assert.deepEqual(added([earlier, recent, lastYear], saved), annual);
+  assert.deepEqual(added([recent, lastYear], saved), [{ kind: 'longest-month', distance: 1300, previousDistance: 600 }]);
+  assert.deepEqual(added([earlier, recent], { ...saved, distance: 1200 }),
+    [{ kind: 'longest-month', distance: 1200, previousDistance: 600 }]);
+  assert.deepEqual(added([lastYear], workout('2026-01-01', [], { distance: 4000 }), '2026-01-01'), []);
+});
+
+test('return follows the dashboard threshold before saving, only once and only today', () => {
+  // Average 2.5 days: the dashboard is warm on day 3 even though regularity.overdue is still false.
+  const before = ['2026-11-08', '2026-11-10', '2026-11-13', '2026-11-13', '2026-11-20'].map(date => workout(date));
+  const saved = workout(TODAY);
+  assert.deepEqual(added(before, saved), [{ kind: 'return' }]);
+  assert.deepEqual(added(before, workout('2026-11-15'), '2026-11-15'), []);
+  assert.deepEqual(added(before, workout('2026-11-15')), []);
+  assert.deepEqual(added([...before, saved], workout(TODAY)), []);
+  assert.deepEqual(added([before[0]], saved), []);
+});
+
+test('record, yearly distance and return share one queue; edits, repeated saves and future dates add nothing', () => {
+  const before = [workout('2026-10-30', [block([exercise([8000])], 5)]), workout('2026-11-03', [], { distance: 400 })];
+  const saved = workout(TODAY, [block([exercise([7900], { repeats: 2 })])]);
+  const after = [...before, saved];
+  const items = added(before, saved);
+  assert.deepEqual(items.map(item => item.kind), ['record', 'longest-year', 'return']);
+  assert.equal(items[0].improvementCs, 100);
+  assert.equal(items[1].previousDistance, 500);
+  assert.deepEqual(savedWorkoutNotices(after, structuredClone(after), saved.id, TODAY), []);
+  const edited = { ...before[1], date: TODAY, distance: 1000 };
+  assert.deepEqual(savedWorkoutNotices(before, [before[0], edited], edited.id, TODAY), []);
+  assert.deepEqual(added(before, { ...saved, date: '2026-11-17', status: 'PLANNED' }), []);
 });

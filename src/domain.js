@@ -312,6 +312,9 @@ export function regularity(workouts, today = dateKey()) {
   const elapsed = lastDate ? dayNumber(today) - dayNumber(lastDate) : null;
   return { days: days.length, lastDate, average, elapsed, overdue: average !== null && elapsed > Math.max(average * 1.5, average + 1) };
 }
+export const isSwimReminderDue = ({ average, elapsed }) =>
+  average !== null && elapsed !== null && elapsed >= Math.ceil(average);
+
 export function summary(workouts, today = dateKey()) {
   const actual = workouts.filter(w => w.date <= today);
   const weekDay = new Date(`${today}T12:00:00Z`).getUTCDay();

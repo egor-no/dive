@@ -1,11 +1,11 @@
 import {
-  STYLES, dateKey, monthKey, validateWorkout, summary, sortedWorkouts, formatTime,
+  STYLES, dateKey, monthKey, validateWorkout, summary, isSwimReminderDue, sortedWorkouts, formatTime,
   pace, personalBests, previousResult, dayNumber,
   recordKey, createDemo, parseBackup, backupJSON, totalDistance, totalDuration,
   exercisesOf, blockDistance, formatCentiseconds, timedResults, copyWorkout, templateWorkouts,
 } from './domain.js';
 import { statisticsData, dailyPaceSeries, createRecordPreview } from './statistics.js';
-import { achievementsData, achievementHistory, savedRecordNotices } from './achievements.js';
+import { achievementsData, achievementHistory, savedRecordNotices, savedWorkoutNotices } from './achievements.js';
 import { createRecordNotifier } from './record-notifier.js';
 import { monthSummaryPage, mountMonthSummary, resetSummaryMonth } from './monthly-page.js';
 import { summaryAnnouncementMonth } from './monthly-summary.js';
@@ -107,7 +107,7 @@ function regularityText(stats) {
       : `В среднем вы возвращаетесь в бассейн каждые ${number(stats.average)} дн. Продолжайте так, как комфортно вам.`,
     tag: 'Без спешки и давления', image: 'rhythm-today.png', warm: false,
   };
-  if (stats.average === null || stats.elapsed === null || stats.elapsed < Math.ceil(stats.average)) return null;
+  if (!isSwimReminderDue(stats)) return null;
   return {
     title: 'Кажется, пора поплавать!',
     text: `Ваш привычный интервал — ${number(stats.average)} дн. Возможно, самое время запланировать встречу с водой.`,
@@ -480,7 +480,7 @@ function showForm(existing = null, initialDate = today, seed = null) {
     onSave: candidate => {
       if (existing && JSON.stringify(workouts.find(item => item.id === existing.id)) !== baseline) throw new Error('Эта запись изменилась в другой вкладке. Закройте окно и откройте запись заново.');
       const next = existing ? workouts.map(item => item.id === candidate.id ? candidate : item) : [...workouts, candidate];
-      const notices = demo ? [] : savedRecordNotices(workouts, next, candidate.id);
+      const notices = demo ? [] : savedWorkoutNotices(workouts, next, candidate.id);
       persist(next);
       closeModal(true); render(); notifySaved('Тренировка сохранена', notices);
     },

@@ -1,4 +1,4 @@
-import { dateKey, personalBests, recordKey, paceSeries } from './domain.js';
+import { dateKey, personalBests, recordKey, paceSeries, regularity, isSwimReminderDue, totalDistance } from './domain.js';
 import { statisticsWorkouts, dailyPaceSeries } from './statistics.js';
 
 // All 18 distance/style combinations explicitly listed for the 25 m pool.
@@ -48,6 +48,37 @@ export function savedRecordNotices(before, after, savedId, today = dateKey()) {
     return [{ ...best, kind: prior ? 'record' : 'first', previousTimeCs: prior?.timeCs ?? null,
       improvementCs: prior ? prior.timeCs - best.timeCs : null }];
   });
+}
+
+export function savedWorkoutNotices(before, after, savedId, today = dateKey()) {
+  const notices = savedRecordNotices(before, after, savedId, today);
+  const saved = after.find(workout => workout.id === savedId);
+  if (!saved || saved.date > today || before.some(workout => workout.id === savedId)) return notices;
+
+  const year = today.slice(0, 4);
+  const month = today.slice(0, 7);
+  const distance = totalDistance(saved);
+  if (distance > 0 && saved.date.startsWith(year)) {
+    let monthMax = null, yearMax = null, hasPreviousMonth = false;
+    for (const workout of before) {
+      if (workout.date > today || !workout.date.startsWith(year)) continue;
+      const inMonth = workout.date.startsWith(month);
+      if (!inMonth) hasPreviousMonth = true;
+      const meters = totalDistance(workout);
+      if (meters === null) continue;
+      if (yearMax === null || meters > yearMax) yearMax = meters;
+      if (inMonth && (monthMax === null || meters > monthMax)) monthMax = meters;
+    }
+    if (hasPreviousMonth && yearMax !== null && distance > yearMax) {
+      notices.push({ kind: 'longest-year', distance, previousDistance: yearMax });
+    } else if (saved.date.startsWith(month) && monthMax !== null && distance > monthMax) {
+      notices.push({ kind: 'longest-month', distance, previousDistance: monthMax });
+    }
+  }
+  if (saved.date === today && isSwimReminderDue(regularity(before, today))) {
+    notices.push({ kind: 'return' });
+  }
+  return notices;
 }
 
 export function achievementHistory(workouts, key, today = dateKey()) {
