@@ -7,9 +7,9 @@ import {
 import { statisticsData, dailyPaceSeries, createRecordPreview } from './statistics.js';
 import { achievementsData, achievementHistory, savedRecordNotices, savedWorkoutNotices } from './achievements.js';
 import { createRecordNotifier } from './record-notifier.js';
-import { monthSummaryPage, mountMonthSummary, resetSummaryMonth } from './monthly-page.js';
+import { monthSummaryPage, mountMonthSummary, mountYearShare, resetSummaryMonth } from './monthly-page.js';
 import { yearSummaryPage, mountYearJourney } from './yearly-page.js';
-import { latestSummaryMonth, summaryAnnouncementMonth } from './monthly-summary.js';
+import { summaryAnnouncementMonth } from './monthly-summary.js';
 import { canShareWorkout } from './workout-card.js';
 import { workoutShareHTML, mountWorkoutShare } from './workout-share.js';
 import { readWorkouts, writeWorkouts, STORAGE_KEY } from './storage.js';
@@ -59,11 +59,17 @@ let workouts = [];
 let storageError = '';
 try { workouts = readWorkouts(localStorage); }
 catch { storageError = 'Не удалось прочитать сохранённый дневник. Исходные данные не изменены. Откройте «Данные» для восстановления.'; }
-const PREVIEW_REPORT_BANNERS = true; // Временно: false вернёт календарные сроки показа на главной.
 const routes = ['dashboard', 'diary', 'stats', 'achievements', 'month', 'year'];
-let view = routes.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'dashboard';
+function currentRoute() {
+  const target = location.hash.slice(1);
+  const match = /^year\/(\d{4})$/.exec(target);
+  const year = match && Number(match[1]);
+  if (year >= 1900 && year <= Number(today.slice(0, 4))) return { target: 'year', year };
+  return { target, year: null };
+}
+let { target: view, year: reportYear } = currentRoute();
+if (!routes.includes(view)) view = 'dashboard';
 let calendarMonth = today.slice(0, 7);
-let reportYear = null;
 let stopYearJourney;
 let demo = false;
 let realWorkouts = [];
@@ -150,8 +156,11 @@ function render() {
     </main>
     <nav class="mobile-nav" aria-label="Мобильная навигация">${nav.map(([key, symbol, label]) => `<a href="#${key}" class="${activeNav === key ? 'active' : ''}" ${activeNav === key ? `aria-current="${view === key ? 'page' : 'location'}"` : ''}>${icon(symbol)}${label}</a>`).join('')}<button data-action="settings">${icon('settings')}Данные</button></nav>`;
   if (view === 'stats') mountPaceTooltip();
-  if (view === 'year' || view === 'month') stopYearJourney = mountYearJourney(app);
-  if (view === 'month') mountMonthSummary(app, { getWorkouts: () => demo ? realWorkouts : workouts, getStorageError: () => storageError, render, openModal, toast });
+  if (isReport) {
+    stopYearJourney = mountYearJourney(app);
+    const mount = view === 'month' ? mountMonthSummary : mountYearShare;
+    mount(app, { getWorkouts: () => demo ? realWorkouts : workouts, getStorageError: () => storageError, render, openModal, toast });
+  }
 }
 function journalHeader() {
   return `<header class="journal-header">
@@ -184,9 +193,12 @@ const yearOrbits = `<svg class="year-orbits" viewBox="0 0 144 76" fill="none" ar
 </svg>`;
 
 function reportAnnouncements() {
-  const month = PREVIEW_REPORT_BANNERS ? latestSummaryMonth(today)
-    : storageError ? null : summaryAnnouncementMonth(demo ? realWorkouts : workouts, today);
-  const showYear = PREVIEW_REPORT_BANNERS || (today.slice(5, 7) === '01' && Number(today.slice(8)) <= 14);
+  if (storageError) return '';
+  const entries = demo ? realWorkouts : workouts;
+  const month = summaryAnnouncementMonth(entries, today);
+  const previousYear = Number(today.slice(0, 4)) - 1;
+  const showYear = today.slice(5, 7) === '01' && Number(today.slice(8)) <= 14
+    && entries.some(workout => workout.date.startsWith(`${previousYear}-`));
   if (!month && !showYear) return '';
   return `<div class="report-announcements">
     ${month ? `<aside class="report-announcement month-announcement report-paper" aria-labelledby="month-announcement-title">
@@ -197,11 +209,11 @@ function reportAnnouncements() {
       <a href="#month" class="text-link">Посмотреть итоги ${icon('arrow')}</a>
     </aside>` : ''}
     ${showYear ? `<aside class="report-announcement year-announcement" aria-labelledby="year-announcement-title">
-      <div class="report-copy"><p class="journal-label">ВАША ИСТОРИЯ · ${Number(today.slice(0, 4)) - 1}</p>
+      <div class="report-copy"><p class="journal-label">ВАША ИСТОРИЯ · ${previousYear}</p>
         <h2 id="year-announcement-title">Год в воде<span>.</span></h2>
         <p>От первого заплыва до последнего</p></div>
       ${yearOrbits}
-      <a href="#year" class="text-link">Открыть отчёт ${icon('arrow')}</a>
+      <a href="#year/${previousYear}" class="text-link">Открыть отчёт ${icon('arrow')}</a>
     </aside>` : ''}
   </div>`;
 }
@@ -691,12 +703,12 @@ function download(text, name) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 function navigate() {
-  const target = location.hash.slice(1);
+  const { target, year } = currentRoute();
   if (!routes.includes(target)) return;
   if (!closeModal(false, false)) { history.replaceState(null, '', `#${view}`); return; }
   if (target === 'stats' && view !== 'stats') recordPreview = null;
   if (target === 'month' && view !== 'month') resetSummaryMonth();
-  if (target === 'year' && view !== 'year') reportYear = null;
+  if (target === 'year') reportYear = year;
   view = target; render(); window.scrollTo({ top: 0, behavior: 'instant' });
 }
 window.addEventListener('hashchange', navigate);

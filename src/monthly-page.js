@@ -3,11 +3,12 @@ import { latestSummaryMonth, isSummaryMonthAvailable, assertSummaryMonthAvailabl
 import { CARD_DESIGNS, renderMonthCard, monthCardPNG, summaryMonthLabel } from './monthly-card.js';
 import { STYLE_COLORS, loadWorkoutCardLogo } from './workout-card.js';
 import { beyondPool } from './yearly-page.js';
+import { yearlyReport } from './yearly-summary.js';
+import { renderYearCard, yearCardPNG, YEAR_DESIGNS } from './yearly-card.js';
 
 let selectedMonth = '';
 let refreshShare = null;
 const number = value => new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 }).format(value);
-const designName = design => design[0].toUpperCase() + design.slice(1);
 const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
 
 function monthChange(value, unit = '', context = false) {
@@ -95,16 +96,30 @@ export function mountMonthSummary(root, { getWorkouts, getStorageError, render, 
     try {
       if (getStorageError()) throw new Error('Сначала восстановите дневник в разделе «Данные».');
       assertSummaryMonthAvailable(selectedMonth);
-      showMonthDesigns(selectedMonth, getWorkouts, getStorageError, openModal);
+      showReportDesigns({ month: selectedMonth }, getWorkouts, getStorageError, openModal);
     } catch (error) { toast(error.message); }
   });
   refreshShare?.();
 }
 
-function showMonthDesigns(month, getWorkouts, getStorageError, openModal) {
+export function mountYearShare(root, { getWorkouts, getStorageError, openModal }) {
+  const button = root.querySelector('#share-year');
+  button.disabled = Boolean(getStorageError());
+  button.addEventListener('click', () => {
+    const year = Number(root.querySelector('#report-year').value);
+    showReportDesigns({ year }, getWorkouts, getStorageError, openModal);
+  });
+  refreshShare?.();
+}
+
+function showReportDesigns({ month, year }, getWorkouts, getStorageError, openModal) {
+  const periodLabel = year ? `${year} год` : summaryMonthLabel(month);
+  const designName = design => year ? YEAR_DESIGNS[design] : design[0].toUpperCase() + design.slice(1);
+  const renderCard = year ? renderYearCard : renderMonthCard;
+  const exportCard = year ? yearCardPNG : monthCardPNG;
   openModal('Поделиться итогами', `<div class="month-share-content workout-share-content">
-    <div class="month-designs" role="group" aria-label="${summaryMonthLabel(month)} · выберите оформление">${CARD_DESIGNS.map(design => `<button type="button" class="month-design" data-month-design="${design}" aria-pressed="${design === 'paper'}"><canvas aria-hidden="true"></canvas><span>${designName(design)}</span></button>`).join('')}</div>
-    <div class="month-card-preview" aria-busy="true"><canvas id="month-card-canvas" role="img" aria-label="Предпросмотр итогов месяца"></canvas></div>
+    <div class="month-designs" role="group" aria-label="${periodLabel} · выберите оформление">${CARD_DESIGNS.map(design => `<button type="button" class="month-design" data-month-design="${design}" aria-pressed="${design === 'paper'}"><canvas aria-hidden="true"></canvas><span>${designName(design)}</span></button>`).join('')}</div>
+    <div class="month-card-preview" aria-busy="true"><canvas id="month-card-canvas" role="img" aria-label="Предпросмотр итогов ${year ? 'года' : 'месяца'}"></canvas></div>
   </div>
   <div class="month-share-footer">
     <p class="month-share-error" role="alert" hidden></p>
@@ -132,13 +147,13 @@ function showMonthDesigns(month, getWorkouts, getStorageError, openModal) {
     if (!dialog.isConnected || !ready || busy) return;
     try {
       if (getStorageError()) throw new Error('Не удалось прочитать дневник. Восстановите данные перед экспортом.');
-      const data = monthlyReport(getWorkouts(), month);
-      renderMonthCard(preview, data, design, logo);
+      const data = year ? yearlyReport(getWorkouts(), year) : monthlyReport(getWorkouts(), month);
+      renderCard(preview, data, design, logo);
       for (const button of buttons) {
         const miniature = button.querySelector('canvas');
         // Miniatures use the same full-size renderer, then a compact backing canvas.
         const source = document.createElement('canvas');
-        renderMonthCard(source, data, button.dataset.monthDesign, logo);
+        renderCard(source, data, button.dataset.monthDesign, logo);
         miniature.width = 216; miniature.height = 270;
         const ctx = miniature.getContext('2d');
         if (!ctx) throw new Error('Не удалось создать предпросмотр карточки.');
@@ -148,7 +163,7 @@ function showMonthDesigns(month, getWorkouts, getStorageError, openModal) {
       const favorite = data.favorite;
       const favoriteDescription = favorite ? ` Любимая дистанция: ${number(favorite.distance)} м, ${STYLES[favorite.style]}${favorite.technique ? ', ' + favorite.technique : ''}. Выполнений: ${favorite.count}.` : '';
       const longestDescription = data.longestWorkout ? ` Самая длинная тренировка: ${number(data.longestWorkout.distance)} м.` : '';
-      preview.setAttribute('aria-label', `${designName(design)}. ${summaryMonthLabel(month)}. Дистанция ${number(data.distance)} м, тренировок ${data.trainingCount}, в среднем ${number(data.averageDistance)} м, новых личных рекордов ${data.newRecords}.${favoriteDescription}${longestDescription}`);
+      preview.setAttribute('aria-label', `${designName(design)}. ${periodLabel}. Дистанция ${number(data.distance)} м, тренировок ${data.trainingCount}, в среднем ${number(data.averageDistance)} м, новых личных рекордов ${data.newRecords}.${favoriteDescription}${longestDescription}`);
       previewWrap.hidden = false; errorBox.hidden = true; download.disabled = false;
     } catch (error) { previewWrap.hidden = true; showError(error); }
     finally { previewWrap.setAttribute('aria-busy', 'false'); }
@@ -170,7 +185,7 @@ function showMonthDesigns(month, getWorkouts, getStorageError, openModal) {
     buttons.forEach(button => { button.disabled = true; });
     try {
       if (getStorageError()) throw new Error('Не удалось прочитать дневник. Восстановите данные перед экспортом.');
-      const { blob, filename } = await monthCardPNG(preview, getWorkouts(), month, design, logo);
+      const { blob, filename } = await exportCard(preview, getWorkouts(), year ?? month, design, logo);
       if (!dialog.isConnected) return;
       const url = URL.createObjectURL(blob);
       try {
@@ -184,7 +199,7 @@ function showMonthDesigns(month, getWorkouts, getStorageError, openModal) {
     finally {
       busy = false; download.textContent = 'Скачать PNG';
       buttons.forEach(button => { button.disabled = false; });
-      download.disabled = !isSummaryMonthAvailable(month) || Boolean(getStorageError());
+      download.disabled = (!year && !isSummaryMonthAvailable(month)) || Boolean(getStorageError());
     }
   });
 }

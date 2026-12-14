@@ -51,14 +51,17 @@ function yearChart(months) {
   </section>`;
 }
 
-export function beyondPool(distance, period) {
+export function reportFactText(distance, period, emphasize = value => value) {
   const fact = selectDistanceFact(distance, Number.parseInt(period, 10));
   if (!fact) return '';
-  let comparison = fact.text;
-  if (fact.lengths) {
-    const unit = { one: 'длина', few: 'длины', many: 'длин', other: 'длины' }[plural.select(fact.lengths)];
-    comparison = `Это <strong>${exact(fact.lengths)}</strong> ${unit} 50-метрового бассейна.`;
-  }
+  if (fact.text) return fact.text;
+  const unit = { one: 'длина', few: 'длины', many: 'длин', other: 'длины' }[plural.select(fact.lengths)];
+  return `Это ${emphasize(exact(fact.lengths))} ${unit} 50-метрового бассейна.`;
+}
+
+export function beyondPool(distance, period) {
+  const comparison = reportFactText(distance, period, value => `<strong>${value}</strong>`);
+  if (!comparison) return '';
   const wave = 'M16 56 C64 8 110 8 158 56 S252 104 300 56 S394 8 442 56 S536 104 584 56';
   return `<section class="year-journey" data-journey="${period}-${distance}" aria-labelledby="year-journey-title">
     <div class="year-journey-heading"><p class="journal-label">За пределами бассейна</p>
@@ -117,19 +120,20 @@ function yearRecords(records) {
 }
 
 export function yearSummaryPage(workouts, selectedYear, today = dateKey()) {
-  const currentYear = Number(today.slice(0, 4));
-  const year = selectedYear ?? currentYear;
+  const years = [...new Set(workouts.filter(workout => workout.date <= today)
+    .map(workout => Number(workout.date.slice(0, 4))))].sort((a, b) => b - a);
+  const year = years.includes(selectedYear) ? selectedYear : (years[0] ?? Number(today.slice(0, 4)));
   const data = yearlyReport(workouts, year, today);
-  const years = Array.from({ length: currentYear - 1899 }, (_, i) => currentYear - i);
   return `<section class="month-summary year-summary" aria-label="Итоги за ${year} год">
     <div class="month-summary-toolbar">
-      <div class="month-summary-selectors"><label>Год<select id="report-year">
-        ${years.map(value => `<option value="${value}" ${value === year ? 'selected' : ''}>${value}</option>`).join('')}
+      <div class="month-summary-selectors"><label>Год<select id="report-year"${years.length ? '' : ' disabled'}>
+        ${years.length ? years.map(value => `<option value="${value}" ${value === year ? 'selected' : ''}>${value}</option>`).join('') : `<option value="${year}">—</option>`}
       </select></label></div>
       <p>С 1 января по <time datetime="${data.end}">${date(data.end)}</time> включительно</p>
     </div>
     ${yearMetrics(data)}
     ${!data.trainingCount ? '<p class="month-summary-empty">За этот год пока нет записанных тренировок.</p>' : ''}
+    <div class="month-summary-share"><button class="button primary" id="share-year">Поделиться итогами <span aria-hidden="true">↗</span></button><p>Три оформления вашей истории.<br>Карточка PNG · 1080 × 1350</p></div>
     ${yearChart(data.months)}
     ${yearTraining(data)}
     ${yearRecords(data.records)}
