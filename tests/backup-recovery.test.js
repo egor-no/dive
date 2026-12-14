@@ -7,10 +7,12 @@ const damaged = '  {"version":4,"workouts":[{"title":"Заплыв"\n';
 const workout = { id: 'swim', date: '2020-01-01', createdAt: '2020-01-01T10:00:00Z',
   title: '', status: 'COMPLETED', blocks: [], comment: '', distance: 500, durationCs: null, style: '' };
 const valid = backupJSON([workout]);
+const emptyCopy = () => new Blob([backupJSON([])]);
 
 // Exercise the actual settings, import and download handlers with an in-memory diary.
-async function openSettings(t, initial) {
+async function openSettings(t, initial, { webLocks = true } = {}) {
   const downloads = [], writes = [];
+  let locked = false;
   const storage = {
     raw: initial,
     getItem(key) {
@@ -18,7 +20,12 @@ async function openSettings(t, initial) {
       if (this.raw instanceof Error) throw this.raw;
       return this.raw;
     },
-    setItem(key, value) { assert.equal(key, STORAGE_KEY); writes.push(value); this.raw = value; },
+    setItem(key, value) {
+      assert.equal(key, STORAGE_KEY);
+      assert.ok(locked, 'Writes must hold the exclusive diary lock');
+      writes.push(value);
+      this.raw = value;
+    },
   };
   const elements = new Map();
   function select(selector) {
@@ -29,20 +36,28 @@ async function openSettings(t, initial) {
       if (!match) return null;
       element.dataset = { backupControls: match[1] };
     }
+    if (selector === '#empty-import-warning' && !select('#modal-root').innerHTML.includes('id="empty-import-warning"')) return null;
     return element;
   }
   function node() {
     return {
       listeners: {}, addEventListener(type, listener) { this.listeners[type] = listener; },
-      classList: { add() {}, remove() {} }, append() {}, setAttribute() {}, replaceChildren() {},
+      removeEventListener(type, listener) { if (this.listeners[type] === listener) delete this.listeners[type]; },
+      classList: { add() {}, remove() {} }, append(child) { this.lastElementChild = child; }, remove() {}, setAttribute() {}, replaceChildren() {},
       dataset: {}, children: [], validity: {}, value: '', isConnected: true, focus() {}, insertAdjacentHTML() {},
       showModal() {}, close() {}, querySelector: select, querySelectorAll: () => [],
       click() { downloads.push({ name: this.download, blob: this.href }); },
     };
   }
   const document = { ...node(), body: node(), createElement: node };
-  const window = node();
-  const navigator = { locks: { request: async (key, options, task) => task() } };
+  const window = { ...node(), cancelAnimationFrame() {} };
+  document.defaultView = window;
+  const navigator = webLocks ? { locks: { async request(key, options, task) {
+    assert.equal(key, STORAGE_KEY);
+    assert.equal(options.mode, 'exclusive');
+    locked = true;
+    try { return await task(); } finally { locked = false; }
+  } } } : {};
   for (const [key, value] of Object.entries({ document, window, navigator, location: { hash: '#diary' }, localStorage: storage })) {
     const original = Object.getOwnPropertyDescriptor(globalThis, key);
     Object.defineProperty(globalThis, key, { value, configurable: true });
@@ -57,6 +72,11 @@ async function openSettings(t, initial) {
   return {
     downloads, writes, storage, click, select, html: () => select('#modal-root').innerHTML,
     preview: (file = new Blob([valid])) => select('#import-file').listeners.change({ target: { files: [file] } }),
+    consent(checked) {
+      const checkbox = select('#confirm-empty-import');
+      checkbox.checked = checked;
+      checkbox.listeners.change();
+    },
     confirm: () => select('#confirm-import').listeners.click(),
     changeStorage(raw) {
       storage.raw = raw;
@@ -65,6 +85,240 @@ async function openSettings(t, initial) {
     },
   };
 }
+
+test('create, edit and delete through the app preserve a concurrent addition on disk', async t => {
+  const ui = await openSettings(t, null);
+  ui.click('add');
+  ui.select('#create-empty').listeners.click();
+  ui.select('[name="date"]').value = workout.date;
+  ui.select('[name="distance"]').value = '850';
+  ui.select('[name="title"]').value = 'Разминка';
+  ui.storage.raw = valid; // Another tab saved before the first storage event arrived.
+  await ui.select('#workout-form').listeners.submit({ preventDefault() {} });
+  assert.equal(ui.html(), '');
+  const [other, created] = readWorkouts(ui.storage);
+  assert.deepEqual(other, workout);
+  assert.notEqual(created.id, workout.id);
+  assert.equal(created.distance, 850);
+  assert.equal(created.title, 'Разминка');
+
+  ui.click('edit', created.id);
+  ui.select('[name="distance"]').value = '925';
+  ui.select('[name="comment"]').value = 'Спокойный темп';
+  await ui.select('#workout-form').listeners.submit({ preventDefault() {} });
+  assert.equal(ui.html(), '');
+  assert.deepEqual(readWorkouts(ui.storage), [workout, { ...created, distance: 925, comment: 'Спокойный темп' }]);
+
+  ui.click('detail', created.id);
+  ui.select('[data-action="delete"]').listeners.click();
+  assert.equal(ui.writes.length, 2);
+  await ui.select('#confirm-delete').listeners.click();
+  assert.equal(ui.writes.length, 3);
+  assert.deepEqual(readWorkouts(ui.storage), [workout]);
+});
+
+test('quick results survive a quota error and retry with the original IDs and exact times', async t => {
+  const source = validateWorkout({ ...workout, status: 'PLANNED', blocks: [{ id: 'b', title: 'Серия', rounds: 1,
+    exercises: [{ id: 'e', distance: 50, repeats: 2, style: 'freestyle', technique: '', description: '',
+      resultMode: 'each', results: [{ id: 'r1', round: 1, repeat: 1, timeCs: 4100 },
+        { id: 'r2', round: 1, repeat: 2, timeCs: 3900 }] }] }] });
+  const ui = await openSettings(t, backupJSON([source]));
+  ui.click('quick-results', source.id, 'e');
+  ui.select('.inline-results').listeners.input({ target: { name: 'result-time', value: '38,07',
+    dataset: { round: '1', repeat: '2' } } });
+  const save = () => ui.select('#quick-results-form').listeners.submit({ preventDefault() {} });
+  const originalWrite = ui.storage.setItem;
+  ui.storage.setItem = () => { throw new DOMException('Full', 'QuotaExceededError'); };
+  await save();
+  assert.match(ui.select('#quick-error').textContent, /недостаточно места/);
+  assert.match(ui.html(), /quick-results-form/);
+  assert.deepEqual(readWorkouts(ui.storage), [source]);
+  ui.storage.setItem = originalWrite;
+  await save();
+  assert.equal(ui.html(), '');
+  assert.equal(ui.writes.length, 1);
+  const expected = structuredClone(source);
+  expected.blocks[0].exercises[0].results[1].timeCs = 3807;
+  assert.deepEqual(readWorkouts(ui.storage), [expected]);
+});
+
+test('removing a library favorite only updates its source through the protected writer', async t => {
+  const source = validateWorkout({ ...workout, blocks: [{ id: 'b', title: 'Серия', rounds: 1,
+    favorite: true, favoriteName: 'Избранный блок', exercises: [{ id: 'e', distance: 50,
+      style: 'freestyle', technique: '', description: '', resultMode: 'best', results: [] }] }] });
+  const ui = await openSettings(t, backupJSON([source]));
+  ui.click('library');
+  const library = document.body.lastElementChild;
+  const key = ui.select('.favorite-library-results').innerHTML.match(/data-favorite-key="([^"]+)"/)[1];
+  const button = { dataset: { libraryAction: 'remove' }, closest: () => ({ dataset: { favoriteKey: key } }) };
+  const other = { ...workout, id: 'other' };
+  ui.storage.raw = backupJSON([source, other]);
+  await library.listeners.click({ target: { closest: selector => selector === '[data-library-action]' ? button : null } });
+  const expected = structuredClone(source);
+  delete expected.blocks[0].favorite;
+  delete expected.blocks[0].favoriteName;
+  assert.deepEqual(readWorkouts(ui.storage), [expected, other]);
+  assert.equal(ui.writes.length, 1);
+});
+
+test('v2 import keeps the timed swim, legacy duration and result ID across a v4 backup restore', async t => {
+  const ui = await openSettings(t, null);
+  const legacy = { id: 'old', date: workout.date, createdAt: workout.createdAt, title: 'Интервалы', comment: '',
+    distance: null, duration: 1800, style: '', exercises: [{ id: 'e1', distance: 100, style: 'freestyle',
+      description: 'Спринт', timed: true, result: 108, duration: 300 }] };
+  await ui.preview(new Blob([JSON.stringify({ version: 2, workouts: [legacy] })]));
+  await ui.confirm();
+  const [saved] = readWorkouts(ui.storage);
+  assert.equal(saved.durationCs, 30000);
+  assert.equal(saved.legacy.manualDurationCs, 180000);
+  const exercise = saved.blocks[0].exercises[0];
+  assert.equal(exercise.resultMode, 'best');
+  assert.equal(exercise.results.length, 1);
+  assert.equal(exercise.results[0].timeCs, 10800);
+  assert.equal(exercise.results[0].round, null);
+  assert.ok(exercise.results[0].id);
+  ui.click('settings');
+  ui.click('export');
+  ui.changeStorage(valid);
+  await ui.preview(ui.downloads[0].blob);
+  await ui.confirm();
+  assert.deepEqual(readWorkouts(ui.storage), [saved]);
+});
+
+test('without Web Locks the app can export but cannot import or discard an edited draft on save', async t => {
+  const ui = await openSettings(t, valid, { webLocks: false });
+  assert.match(ui.select('#app').innerHTML, /Без Web Locks/);
+  ui.click('export');
+  assert.deepEqual(JSON.parse(await ui.downloads[0].blob.text()).workouts, [workout]);
+  await ui.preview(new Blob([backupJSON([{ ...workout, distance: 900 }])]));
+  await ui.confirm();
+  assert.match(ui.select('#import-confirm-error').textContent, /Web Locks/);
+  ui.click('close-modal');
+  ui.click('edit', workout.id);
+  ui.select('[name="date"]').value = workout.date;
+  ui.select('[name="title"]').value = 'Оставить в форме';
+  await ui.select('#workout-form').listeners.submit({ preventDefault() {} });
+  assert.match(ui.select('#form-error').textContent, /Web Locks/);
+  assert.match(ui.html(), /workout-form/);
+  assert.equal(ui.select('[name="title"]').value, 'Оставить в форме');
+  assert.equal(ui.storage.raw, valid);
+  assert.deepEqual(ui.writes, []);
+});
+
+test('import compares all saved dates and known distances and offers the current backup', async t => {
+  const current = [{ ...workout, id: 'later', date: '2021-02-03', distance: 200 }, workout];
+  const ui = await openSettings(t, backupJSON(current));
+  const incoming = [
+    { ...workout, id: 'future', date: '2099-05-01', distance: 100 },
+    { ...workout, id: 'unknown', date: '2022-06-04', distance: null },
+    { ...workout, id: 'earlier', date: '2019-03-02', distance: 350 },
+  ];
+  await ui.preview(new Blob([backupJSON(incoming)]));
+  const html = ui.html();
+  assert.match(html, /полностью заменит текущий дневник.*только тренировки из файла/);
+  assert.match(html, /Текущий дневник[\s\S]*?>2<\/strong> тренировки[\s\S]*?01\.01\.2020 — 03\.02\.2021[\s\S]*?700 м/);
+  assert.match(html, /Копия из файла[\s\S]*?>3<\/strong> тренировки[\s\S]*?02\.03\.2019 — 01\.05\.2099[\s\S]*?Известная дистанция[\s\S]*?450 м/);
+  assert.doesNotMatch(html, /confirm-empty-import/);
+  ui.click('export');
+  assert.deepEqual(JSON.parse(await ui.downloads[0].blob.text()).workouts, current);
+  assert.deepEqual(ui.writes, []);
+});
+
+test('empty import over a populated diary needs separate consent and a final click', async t => {
+  const ui = await openSettings(t, valid);
+  await ui.preview(emptyCopy());
+  assert.match(ui.html(), /Резервная копия пуста/);
+  assert.match(ui.html(), /id="confirm-import" disabled/);
+  await ui.confirm();
+  assert.equal(ui.storage.raw, valid);
+  ui.consent(true);
+  assert.equal(ui.select('#confirm-import').disabled, false);
+  ui.consent(false);
+  assert.equal(ui.select('#confirm-import').disabled, true);
+  await ui.confirm();
+  assert.deepEqual(ui.writes, []);
+  ui.consent(true);
+  assert.deepEqual(ui.writes, []);
+  await ui.confirm();
+  assert.equal(ui.writes.length, 1);
+  assert.deepEqual(readWorkouts(ui.storage), []);
+});
+
+test('an empty diary needs no extra consent for an empty backup', async t => {
+  const ui = await openSettings(t, null);
+  await ui.preview(emptyCopy());
+  assert.match(ui.html(), /id="empty-import-warning" hidden/);
+  assert.doesNotMatch(ui.html(), /id="confirm-import" disabled/);
+  assert.equal(ui.html().match(/0<\/strong> тренировок/g).length, 2);
+  await ui.confirm();
+  assert.deepEqual(readWorkouts(ui.storage), []);
+});
+
+test('an empty preview starts requiring consent if another tab adds the first workout', async t => {
+  const ui = await openSettings(t, null);
+  await ui.preview(emptyCopy());
+  ui.changeStorage(valid);
+  assert.equal(ui.select('#empty-import-warning').hidden, false);
+  assert.equal(ui.select('#confirm-import').disabled, true);
+  await ui.confirm();
+  assert.equal(ui.select('#import-confirm-error').textContent, undefined);
+  ui.consent(true);
+  await ui.confirm();
+  assert.match(ui.select('#import-confirm-error').textContent, /Импорт отменён/);
+  assert.equal(ui.storage.raw, valid);
+  assert.deepEqual(ui.writes, []);
+});
+test('cancelling even after empty-copy consent leaves the original diary intact', async t => {
+  const ui = await openSettings(t, valid);
+  await ui.preview(emptyCopy());
+  ui.consent(true);
+  assert.match(ui.html(), /data-action="settings">Отмена/);
+  ui.click('settings');
+  assert.doesNotMatch(ui.html(), /id="confirm-import"/);
+  assert.equal(ui.storage.raw, valid);
+  assert.deepEqual(ui.writes, []);
+  ui.click('export');
+  assert.deepEqual(JSON.parse(await ui.downloads[0].blob.text()).workouts, [workout]);
+});
+
+test('empty-copy consent cannot overwrite a change before the storage event arrives', async t => {
+  const ui = await openSettings(t, valid);
+  await ui.preview(emptyCopy());
+  ui.consent(true);
+  const changed = backupJSON([{ ...workout, comment: 'Изменено после предпросмотра' }]);
+  ui.storage.raw = changed;
+  await ui.confirm();
+  assert.match(ui.select('#import-confirm-error').textContent, /Импорт отменён/);
+  assert.equal(ui.storage.raw, changed);
+  assert.deepEqual(ui.writes, []);
+});
+
+test('failed empty-copy write preserves the original and keeps the preview open', async t => {
+  const ui = await openSettings(t, valid);
+  await ui.preview(emptyCopy());
+  ui.consent(true);
+  ui.storage.setItem = () => { throw new Error('Write failed'); };
+  await ui.confirm();
+  assert.match(ui.select('#import-confirm-error').textContent, /Изменения не сохранены/);
+  assert.match(ui.html(), /id="confirm-import"/);
+  assert.equal(ui.storage.raw, valid);
+  ui.click('export');
+  assert.deepEqual(JSON.parse(await ui.downloads[0].blob.text()).workouts, [workout]);
+});
+
+test('damaged storage is never presented as empty and needs consent before clearing', async t => {
+  const ui = await openSettings(t, damaged);
+  await ui.preview(emptyCopy());
+  assert.match(ui.html(), /Текущий дневник[\s\S]*?Сведения недоступны/);
+  assert.match(ui.html(), /data-action="export-raw"/);
+  assert.doesNotMatch(ui.html(), /data-action="export"/);
+  await ui.confirm();
+  assert.deepEqual(ui.writes, []);
+  assert.equal(ui.storage.raw, damaged);
+  ui.consent(true);
+  await ui.confirm();
+  assert.deepEqual(readWorkouts(ui.storage), []);
+});
 
 test('old formatted storage remains untouched until a save, which writes compact JSON', async t => {
   const formatted = JSON.stringify({ version: 4, exportedAt: '2020-01-01T10:00:00Z', workouts: [workout] }, null, 2);
@@ -191,6 +445,53 @@ test('unreadable or missing source never produces a substitute download', async 
   assert.deepEqual(ui.writes, []);
 });
 
+test('export before the storage event includes the latest edits and additions without Web Locks', async t => {
+  const ui = await openSettings(t, valid, { webLocks: false });
+  const latest = [{ ...workout, title: 'Исправлено', distance: 750 }, { ...workout, id: 'added', distance: 900 }];
+  const raw = backupJSON(latest, { compact: true });
+  ui.storage.raw = raw;
+  ui.click('export');
+  assert.equal(ui.downloads.length, 1);
+  assert.deepEqual(JSON.parse(await ui.downloads[0].blob.text()).workouts, latest);
+  assert.equal(ui.storage.raw, raw);
+  assert.deepEqual(ui.writes, []);
+});
+
+test('export before the storage event refreshes the backup without authorizing an outdated import', async t => {
+  const ui = await openSettings(t, valid);
+  await ui.preview();
+  const latest = [{ ...workout, comment: 'Изменено после предпросмотра' }];
+  const raw = backupJSON(latest);
+  ui.storage.raw = raw;
+  ui.click('export');
+  assert.deepEqual(JSON.parse(await ui.downloads[0].blob.text()).workouts, latest);
+  await ui.confirm();
+  assert.match(ui.select('#import-confirm-error').textContent, /Импорт отменён/);
+  assert.equal(ui.storage.raw, raw);
+  assert.deepEqual(ui.writes, []);
+});
+
+test('export before the storage event never substitutes cached workouts for damaged data', async t => {
+  const ui = await openSettings(t, valid);
+  ui.storage.raw = damaged;
+  ui.click('export');
+  assert.deepEqual(ui.downloads, []);
+  assert.match(ui.select('[data-backup-controls]').innerHTML, /data-action="export-raw"/);
+  ui.click('export-raw');
+  assert.equal(await ui.downloads[0].blob.text(), damaged);
+  assert.deepEqual(ui.writes, []);
+});
+
+test('export before the storage event refuses a stale backup if reading is denied', async t => {
+  const ui = await openSettings(t, valid);
+  ui.storage.raw = new DOMException('Denied', 'SecurityError');
+  ui.click('export');
+  assert.deepEqual(ui.downloads, []);
+  assert.match(ui.select('[data-backup-controls]').innerHTML, /Не удалось прочитать существующий дневник/);
+  assert.doesNotMatch(ui.select('[data-backup-controls]').innerHTML, /data-action="export/);
+  assert.deepEqual(ui.writes, []);
+});
+
 test('normal export works and an open import preview loses its export action on a read error', async t => {
   const ui = await openSettings(t, valid);
   ui.click('export');
@@ -210,6 +511,7 @@ test('an open import preview stays bound to its original diary across storage ev
   await ui.preview();
   const changed = backupJSON([{ ...workout, distance: 700 }]);
   ui.changeStorage(changed);
+  assert.match(ui.select('#import-current').innerHTML, /700 м/);
   await ui.confirm();
   assert.match(ui.select('#import-confirm-error').textContent, /Импорт отменён/);
   assert.equal(ui.storage.raw, changed);

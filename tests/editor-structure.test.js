@@ -104,7 +104,13 @@ test('compatible cross-block moves retain best, each and legacy rounds times wit
     assert.equal(totalDistance(workout(moved)), 500);
     assert.deepEqual(original, before);
     const saved = validateWorkout(workout(moved), TODAY);
-    assert.deepEqual(parseBackup(backupJSON([saved]), TODAY), [saved]);
+    const expected = structuredClone(saved);
+    if (mode === 'rounds') {
+      const legacy = expected.blocks[1].exercises[0];
+      legacy.resultMode = 'best';
+      legacy.results = [result('legacy', null, null, 5000)];
+    }
+    assert.deepEqual(parseBackup(backupJSON([saved]), TODAY), [expected]);
   }
 });
 

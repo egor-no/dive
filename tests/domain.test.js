@@ -211,7 +211,9 @@ test('v2 derived duration and formerly overridden manual duration both survive m
   const w = migrateV2Workout(oldTraining({ duration: 9000, exercises: [oldExercise({ duration: 300 }), oldExercise({ id: 'e2', duration: 120 })] }), TODAY);
   assert.equal(totalDuration(w), 420);
   assert.equal(w.legacy.manualDurationCs, 900000);
-  assert.deepEqual(parseBackup(backupJSON([w]), TODAY), [w]);
+  const expected = structuredClone(w);
+  for (const block of expected.blocks) block.exercises[0].resultMode = 'best';
+  assert.deepEqual(parseBackup(backupJSON([w]), TODAY), [expected]);
 });
 test('migration resolves legacy id collisions deterministically', () => {
   const w = migrateV2Workout(oldTraining({ id: 'migrated-1', exercises: [oldExercise({ id: 'migrated-1', timed: true, result: 108 }), oldExercise({ id: 'migrated-2' })] }), TODAY);
@@ -291,7 +293,15 @@ test('mixed legacy statuses and missing status import without losing results or 
   assert.equal(imported[0].status, 'PLANNED');
   assert.equal(imported[1].status, 'COMPLETED');
   assert.equal(imported[2].status, 'COMPLETED');
-  entries.forEach((entry, i) => assert.deepEqual(imported[i].blocks, entry.blocks));
+  const blocks = example().blocks;
+  for (const block of blocks.slice(0, 2)) {
+    for (const exercise of block.exercises) exercise.resultMode = 'best';
+  }
+  // The two 50 m times keep their original rounds. Only the single 100 m time loses its slot.
+  const single = blocks[2].exercises[1];
+  single.resultMode = 'best';
+  single.results = [result(10937, null, 'r100-2')];
+  entries.forEach((entry, i) => assert.deepEqual(imported[i], { ...entry, status: entry.status ?? 'COMPLETED', blocks }));
   assert.equal(summary(imported, TODAY).total, 3);
   assert.equal(summary(imported, TODAY).distance, 4500);
   assert.equal(timedResults(imported).length, 9);

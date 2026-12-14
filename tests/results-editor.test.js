@@ -120,7 +120,10 @@ test('quick edit of legacy PLANNED record persists full results and immediately 
   const storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
   writeWorkouts(storage, [updated]);
   const reopened = readWorkouts(storage);
-  assert.deepEqual(reopened, [updated]);
+  const expected = structuredClone(source);
+  expected.blocks[0].exercises[0].results[0].timeCs = 4682;
+  expected.blocks[0].exercises[1].resultMode = 'best';
+  assert.deepEqual(reopened, [expected]);
   assert.equal(reopened[0].status, 'PLANNED');
   assert.equal(summary(reopened, TODAY).total, 1);
   assert.equal(summary(reopened, TODAY).distance, 600);

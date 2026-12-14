@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readWorkouts, writeWorkouts, STORAGE_KEY } from '../src/storage.js';
-import { backupJSON, summary } from '../src/domain.js';
+import { backupJSON, copyExercise, summary } from '../src/domain.js';
 const makeStorage = () => {
   const data = new Map();
   return { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value) };
@@ -60,10 +60,17 @@ test('nested v2 records migrate without writes, then persist results, plan and s
   const records = readWorkouts(storage);
   assert.equal(storage.getItem(STORAGE_KEY), raw);
   const w = records[0];
+  const exercise = w.blocks[0].exercises[0];
+  assert.equal(exercise.id, 'e1');
+  assert.equal(exercise.resultMode, 'best');
+  assert.deepEqual(exercise.results, [{ id: 'migrated-2', round: null, repeat: null, timeCs: 10800 }]);
   w.status = 'PLANNED';
   w.blocks[0].rounds = 3;
-  w.blocks[0].exercises[0].plannedTimeCs = 12000;
-  w.blocks[0].exercises[0].results.push({ id: 'new-result', round: 3, repeat: null, timeCs: 10789 });
+  exercise.plannedTimeCs = 12000;
+  w.blocks[0].exercises.push({
+    ...copyExercise(exercise, { createId: () => 'e2' }), resultMode: 'each',
+    results: [{ id: 'new-result', round: 3, repeat: 1, timeCs: 10789 }],
+  });
   writeWorkouts(storage, records);
   assert.deepEqual(readWorkouts(storage), records);
   w.status = 'COMPLETED';

@@ -702,13 +702,23 @@ function backupControls(importing) {
       ${available ? 'Перед заменой скачайте исходные данные для восстановления.' : 'Исходные данные недоступны для скачивания.'}</p>
       ${available ? `<button class="text-link" data-action="export-raw">${icon('download')}Скачать исходник</button>` : ''}`;
   }
+  if (importing) return `<button class="text-link" data-action="export">${icon('download')}Скачать текущий дневник перед заменой</button>`;
   const count = `${workouts.length} ${plural(workouts.length, 'запись', 'записи', 'записей')}`;
-  if (importing) return `<p class="import-warning">Импорт полностью заменит текущий дневник (${count}). Сохраните его резервную копию перед заменой.</p><button class="text-link" data-action="export">${icon('download')}Скачать текущий дневник</button>`;
   return `<div class="settings-item"><div><h3>Экспорт дневника</h3><p>${count} · JSON${demo ? ' · пример' : ''}</p></div><button class="button secondary small" data-action="export">${icon('download')}Скачать</button></div>`;
 }
 function refreshBackupControls() {
   const controls = modalRoot.querySelector('[data-backup-controls]');
-  if (controls) controls.innerHTML = backupControls(controls.dataset.backupControls === 'import');
+  if (!controls) return;
+  const importing = controls.dataset.backupControls === 'import';
+  controls.innerHTML = backupControls(importing);
+  if (!importing) return;
+  modalRoot.querySelector('#import-current').innerHTML = importSummary(storageError ? null : workouts);
+  const warning = modalRoot.querySelector('#empty-import-warning');
+  if (warning && (storageError || workouts.length)) {
+    warning.hidden = false;
+    modalRoot.querySelector('#confirm-empty-import').checked = false;
+    modalRoot.querySelector('#confirm-import').disabled = true;
+  }
 }
 function showSettings() {
   openModal('Ваши данные', `<p class="modal-subtitle">Личный дневник остаётся личным.</p>
@@ -731,12 +741,40 @@ function showSettings() {
     } catch (error) { errorBox.textContent = error.message; errorBox.hidden = false; event.target.value = ''; }
   });
 }
+function importSummary(entries) {
+  if (!entries) return '<p>Сведения недоступны</p>';
+  // Import replaces every saved entry, including dates beyond today's statistics.
+  let first = entries[0]?.date, last = first, meters = 0, unknown = 0;
+  for (const entry of entries) {
+    if (entry.date < first) first = entry.date;
+    if (entry.date > last) last = entry.date;
+    const distance = totalDistance(entry);
+    if (distance === null) unknown++;
+    else meters += distance;
+  }
+  const date = key => dateLabel(key, { day: '2-digit', month: '2-digit', year: 'numeric' });
+  const range = !first ? 'Нет дат' : first === last ? date(first) : `${date(first)} — ${date(last)}`;
+  return `<p><strong>${number(entries.length)}</strong> ${plural(entries.length, 'тренировка', 'тренировки', 'тренировок')}</p>
+    <p>${range}</p><p class="import-distance">${unknown && unknown < entries.length ? 'Известная' : 'Общая'} дистанция</p>
+    <strong>${unknown && unknown === entries.length ? 'Не указана' : distanceLabel(meters)}</strong>`;
+}
 function showImportPreview(pendingImport, expectedRaw) {
-  const stats = summary(pendingImport, today);
-  openModal('Восстановить дневник?', `<p class="modal-subtitle">Файл проверен. Посмотрите, что будет загружено.</p><div class="import-summary"><strong>${pendingImport.length}</strong><span>записей</span><strong>${number(stats.distance / 1000)} км</strong><span>известная дистанция</span></div>
+  const empty = pendingImport.length === 0;
+  const confirmEmpty = empty && (storageError || workouts.length > 0 || storageSource !== expectedRaw);
+  openModal('Восстановить дневник?', `<p class="import-warning"><strong>Импорт полностью заменит текущий дневник.</strong> В нём останутся только тренировки из файла.</p>
+    <div class="import-summary import-comparison">
+      <section><h3>Текущий дневник</h3><div id="import-current">${importSummary(storageError ? null : workouts)}</div></section>
+      <section><h3>Копия из файла</h3>${importSummary(pendingImport)}</section>
+    </div>
     <div data-backup-controls="import">${backupControls(true)}</div>
-    <div id="import-confirm-error" class="form-error" role="alert" hidden></div><div class="modal-actions"><button class="button secondary" data-action="settings">Отмена</button><button class="button primary" id="confirm-import">Заменить дневник</button></div>`);
-  document.querySelector('#confirm-import').addEventListener('click', async () => {
+    ${empty ? `<div class="form-error import-empty" id="empty-import-warning" ${confirmEmpty ? '' : 'hidden'}><p><strong>Резервная копия пуста.</strong> При замене будут удалены все данные текущего дневника.</p>
+      <label><input type="checkbox" id="confirm-empty-import" autocomplete="off">Я подтверждаю замену дневника пустой копией</label></div>` : ''}
+    <div id="import-confirm-error" class="form-error" role="alert" hidden></div><div class="modal-actions"><button class="button secondary" data-action="settings">Отмена</button><button class="button primary" id="confirm-import" ${confirmEmpty ? 'disabled' : ''}>Заменить дневник</button></div>`);
+  const confirm = document.querySelector('#confirm-import');
+  const consent = empty ? document.querySelector('#confirm-empty-import') : null;
+  if (consent) consent.addEventListener('change', () => { confirm.disabled = !consent.checked; });
+  confirm.addEventListener('click', async () => {
+    if (empty && (confirmEmpty || storageError || workouts.length) && !consent?.checked) return;
     try {
       await persist({ type: 'import', workouts: pendingImport, expectedRaw });
       filterMonth = ''; filterSearch = '';
@@ -803,6 +841,8 @@ document.addEventListener('click', event => {
   }
   else if (action === 'settings') showSettings();
   else if (action === 'export') {
+    // Another tab may have committed before its storage event reaches this one.
+    if (!demo && !storageError) refreshDiary();
     if (storageError) return toast('Не удалось прочитать дневник. Обычный экспорт недоступен.');
     try {
       download(backupBlob(workouts), `nyrok-${demo ? 'example-' : ''}${today}.json`);
