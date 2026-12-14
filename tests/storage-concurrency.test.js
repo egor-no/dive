@@ -77,6 +77,25 @@ test('import cannot replace a diary changed since preview, even during recovery'
   assert.equal(storage.writes, 1);
 });
 
+test('switching a formatted diary to compact JSON does not invalidate a pending import', async () => {
+  const before = workout('a');
+  const expectedRaw = JSON.stringify({ version: 4, exportedAt: '2020-01-01T00:00:00Z', workouts: [before] }, null, 2);
+  const { storage, save } = diary(expectedRaw);
+  await save({ before, after: before });
+  assert.equal(storage.raw.includes('\n'), false);
+  const replacement = [workout('b')];
+  await save({ type: 'import', expectedRaw, workouts: replacement });
+  assert.deepEqual(JSON.parse(storage.raw).workouts, replacement);
+  await assert.rejects(save({ type: 'import', expectedRaw, workouts: [] }), /Импорт отменён/);
+  assert.equal(storage.writes, 2);
+});
+
+test('two different damaged sources cannot be treated as a formatting change', async () => {
+  const { storage, save } = diary('{"workouts":[]}');
+  await assert.rejects(save({ type: 'import', expectedRaw: '{ "workouts": [] }', workouts: [] }), /Импорт отменён/);
+  assert.equal(storage.writes, 0);
+});
+
 test('unavailable or rejected locks never fall back to an unlocked write', async () => {
   const { storage } = diary();
   for (const change of [{ after: workout('a') }, { type: 'import', expectedRaw: null, workouts: [] }]) {

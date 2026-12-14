@@ -1,7 +1,7 @@
 import {
   STYLES, dateKey, monthKey, validateWorkout, summary, isSwimReminderDue, sortedWorkouts, formatTime,
   pace, personalBests, previousResult, dayNumber,
-  recordKey, createDemo, parseBackup, backupJSON, totalDistance, totalDuration,
+  recordKey, createDemo, parseBackup, totalDistance, totalDuration,
   exercisesOf, blockDistance, formatCentiseconds, timedResults, copyWorkout, templateWorkouts,
 } from './domain.js';
 import { statisticsData, dailyPaceSeries, createRecordPreview } from './statistics.js';
@@ -12,7 +12,10 @@ import { yearSummaryPage, mountYearJourney } from './yearly-page.js';
 import { summaryAnnouncementMonth } from './monthly-summary.js';
 import { canShareWorkout } from './workout-card.js';
 import { workoutShareHTML, mountWorkoutShare } from './workout-share.js';
-import { applyWorkoutChange, commitWorkouts, parseStoredWorkouts, workoutLocks, READ_ONLY_MESSAGE, STORAGE_KEY } from './storage.js';
+import {
+  applyWorkoutChange, commitWorkouts, parseStoredWorkouts, workoutLocks, READ_ONLY_MESSAGE, STORAGE_KEY,
+  backupBlob, checkBackupSize, MAX_BACKUP_MIB,
+} from './storage.js';
 import { editorHTML, mountEditor, newBlock } from './editor.js';
 import { updateLibraryFavorite } from './favorites.js';
 import { openFavoriteLibrary } from './favorites-ui.js';
@@ -711,7 +714,7 @@ function showSettings() {
   openModal('Ваши данные', `<p class="modal-subtitle">Личный дневник остаётся личным.</p>
     <div class="privacy-note">${icon('shield')}<div><strong>На этом устройстве, в этом браузере</strong><p>Без аккаунта и облака. Очистка данных браузера удалит дневник. Время от времени сохраняйте резервную копию.</p></div></div>
     <div data-backup-controls="settings">${backupControls(false)}</div>
-    <div class="settings-item"><div><h3>Восстановление из файла</h3><p>JSON до 5 МБ. Перед заменой покажем состав копии.</p></div><button class="button secondary small" data-action="choose-import" ${demo ? 'disabled' : ''}>${icon('upload')}Импорт</button><input id="import-file" type="file" accept=".json,application/json" hidden></div>
+    <div class="settings-item"><div><h3>Восстановление из файла</h3><p>JSON до ${MAX_BACKUP_MIB} МиБ. Перед заменой покажем состав копии.</p></div><button class="button secondary small" data-action="choose-import" ${demo ? 'disabled' : ''}>${icon('upload')}Импорт</button><input id="import-file" type="file" accept=".json,application/json" hidden></div>
     <div id="import-error" class="form-error" role="alert" hidden></div>
     <div class="settings-item"><div><h3>Посмотреть пример</h3><p>Знакомство с заполненным дневником.<br>Ваши записи останутся на месте.</p></div><button class="button secondary small" data-action="${demo ? 'demo-off' : 'demo-on'}">${demo ? 'Выйти' : 'Открыть'}</button></div>
     <div class="settings-footnote"><strong>Как считаем регулярность</strong><p>Среднее между уникальными днями за всю историю. Мягкое напоминание появляется, когда пауза больше 1,5 среднего интервала и больше среднего интервала на один день.</p><p>Нырок · версия 1.0 · всё в вашем ритме</p></div>`);
@@ -720,7 +723,7 @@ function showSettings() {
     if (!file) return;
     const errorBox = document.querySelector('#import-error');
     try {
-      if (file.size > 5 * 1024 * 1024) throw new Error('Файл больше 5 МБ. Выберите резервную копию меньшего размера.');
+      checkBackupSize(file.size);
       const expectedRaw = storageSource;
       if (expectedRaw === undefined) throw new Error('Нет доступа к дневнику. Проверьте разрешения браузера и откройте приложение заново.');
       const pendingImport = parseBackup(await file.text(), today);
@@ -741,8 +744,7 @@ function showImportPreview(pendingImport, expectedRaw) {
     } catch (error) { const element = document.querySelector('#import-confirm-error'); element.textContent = error.message; element.hidden = false; }
   });
 }
-function download(text, name) {
-  const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
+function download(blob, name) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url; a.download = name; a.click();
@@ -802,13 +804,19 @@ document.addEventListener('click', event => {
   else if (action === 'settings') showSettings();
   else if (action === 'export') {
     if (storageError) return toast('Не удалось прочитать дневник. Обычный экспорт недоступен.');
-    download(backupJSON(workouts), `nyrok-${demo ? 'example-' : ''}${today}.json`);
-    toast('Резервная копия подготовлена');
+    try {
+      download(backupBlob(workouts), `nyrok-${demo ? 'example-' : ''}${today}.json`);
+      toast('Резервная копия подготовлена');
+    } catch (error) {
+      const errorBox = modalRoot.querySelector('#import-error, #import-confirm-error');
+      errorBox.textContent = error.message;
+      errorBox.hidden = false;
+    }
   }
   else if (action === 'export-raw') {
     const raw = recoverySource();
     if (!raw) return refreshBackupControls();
-    download(raw, `nyrok-recovery-${today}.json`);
+    download(new Blob([raw], { type: 'application/json;charset=utf-8' }), `nyrok-recovery-${today}.json`);
   }
   else if (action === 'choose-import') document.querySelector('#import-file').click();
   else if (action === 'demo-on') { if (!demo) { realWorkouts = workouts; workouts = createDemo(today); demo = true; } closeModal(); render(); toast('Открыт пример. Ваш дневник не изменён.'); }

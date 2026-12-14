@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { backupJSON, validateWorkout } from '../src/domain.js';
-import { STORAGE_KEY } from '../src/storage.js';
+import { checkBackupSize, MAX_BACKUP_MIB, readWorkouts, STORAGE_KEY } from '../src/storage.js';
 
 const damaged = '  {"version":4,"workouts":[{"title":"Заплыв"\n';
 const workout = { id: 'swim', date: '2020-01-01', createdAt: '2020-01-01T10:00:00Z',
@@ -56,7 +56,7 @@ async function openSettings(t, initial) {
   click('settings');
   return {
     downloads, writes, storage, click, select, html: () => select('#modal-root').innerHTML,
-    preview: () => select('#import-file').listeners.change({ target: { files: [new Blob([valid])] } }),
+    preview: (file = new Blob([valid])) => select('#import-file').listeners.change({ target: { files: [file] } }),
     confirm: () => select('#confirm-import').listeners.click(),
     changeStorage(raw) {
       storage.raw = raw;
@@ -65,6 +65,96 @@ async function openSettings(t, initial) {
     },
   };
 }
+
+test('old formatted storage remains untouched until a save, which writes compact JSON', async t => {
+  const formatted = JSON.stringify({ version: 4, exportedAt: '2020-01-01T10:00:00Z', workouts: [workout] }, null, 2);
+  const ui = await openSettings(t, formatted);
+  assert.deepEqual(readWorkouts(ui.storage), [workout]);
+  assert.equal(ui.storage.raw, formatted);
+  assert.deepEqual(ui.writes, []);
+  await ui.preview();
+  await ui.confirm();
+  assert.equal(ui.writes.length, 1);
+  assert.equal(ui.storage.raw, JSON.stringify(JSON.parse(ui.storage.raw)));
+  assert.ok(ui.storage.raw.length < formatted.length);
+  assert.equal(JSON.parse(ui.storage.raw).version, 4);
+  assert.deepEqual(readWorkouts(ui.storage), [workout]);
+});
+
+test('readable UTF-8 export above 5 MiB can be restored without losing data', async t => {
+  const entries = Array.from({ length: 1300 }, (_, i) => ({ ...workout, id: 'swim-' + i, comment: 'ю'.repeat(2000) }));
+  entries[0] = validateWorkout({ ...workout, comment: 'Привет!\nВторая строка', blocks: [
+    { id: 'block', title: 'Разминка', rounds: 2, exercises: [
+      { id: 'exercise', distance: 50, repeats: 3, style: 'freestyle', technique: 'В ластах', description: '',
+        resultMode: 'each', results: [{ id: 'result', timeCs: 3712, round: 2, repeat: 3 }] },
+    ] },
+  ] });
+  const ui = await openSettings(t, backupJSON(entries, { compact: true }));
+  ui.click('export');
+  const file = ui.downloads[0].blob;
+  const text = await file.text();
+  assert.ok(file.size > 5 * 1024 * 1024 && text.length < 5 * 1024 * 1024);
+  assert.equal(text, JSON.stringify(JSON.parse(text), null, 2));
+  ui.changeStorage(valid);
+  await ui.preview(file);
+  assert.deepEqual(ui.writes, []);
+  await ui.confirm();
+  assert.equal(ui.writes.length, 1);
+  assert.deepEqual(readWorkouts(ui.storage), entries);
+});
+
+test('the shared file limit is inclusive and oversized files are rejected before reading', async t => {
+  const ui = await openSettings(t, valid);
+  const limit = MAX_BACKUP_MIB * 1024 * 1024;
+  assert.doesNotThrow(() => checkBackupSize(limit));
+  let read = false;
+  await ui.preview({ size: limit + 1, async text() { read = true; return valid; } });
+  assert.equal(read, false);
+  assert.match(ui.select('#import-error').textContent, /превышает .* МиБ/);
+  assert.doesNotMatch(ui.html(), /id="confirm-import"/);
+  assert.equal(ui.storage.raw, valid);
+  assert.deepEqual(ui.writes, []);
+});
+
+test('an oversized formatted backup is neither downloaded nor committed on import', async t => {
+  const ui = await openSettings(t, valid);
+  const entries = Array.from({ length: 2000 }, (_, i) => ({ ...workout, id: 'swim-' + i, comment: 'x'.repeat(2000) }));
+  await ui.preview(new Blob([backupJSON(entries, { compact: true })]));
+  // Simulate the formatted file exceeding the limit without allocating a 32 MiB fixture.
+  t.mock.getter(Blob.prototype, 'size', () => MAX_BACKUP_MIB * 1024 * 1024 + 1);
+  await ui.confirm();
+  assert.match(ui.select('#import-confirm-error').textContent, /после форматирования превышает/);
+  assert.equal(ui.storage.raw, valid);
+  assert.deepEqual(ui.writes, []);
+  ui.click('export');
+  assert.match(ui.select('#import-error, #import-confirm-error').textContent, /после форматирования превышает/);
+  assert.deepEqual(ui.downloads, []);
+});
+
+test('quota failure during import keeps the previous diary in memory and in storage', async t => {
+  const ui = await openSettings(t, valid);
+  await ui.preview(new Blob([backupJSON([{ ...workout, title: 'Новый дневник' }])]));
+  ui.storage.setItem = () => { throw new DOMException('Full', 'QuotaExceededError'); };
+  await ui.confirm();
+  assert.match(ui.select('#import-confirm-error').textContent, /недостаточно места/);
+  assert.match(ui.html(), /id="confirm-import"/);
+  assert.equal(ui.storage.raw, valid);
+  ui.click('export');
+  assert.deepEqual(JSON.parse(await ui.downloads[0].blob.text()).workouts, [workout]);
+});
+
+test('quota failure keeps the workout editor and its draft intact', async t => {
+  const ui = await openSettings(t, valid);
+  ui.click('edit', workout.id);
+  ui.select('[name="date"]').value = workout.date;
+  ui.select('[name="title"]').value = 'Новый заголовок';
+  ui.storage.setItem = () => { throw new DOMException('Full', 'QuotaExceededError'); };
+  await ui.select('#workout-form').listeners.submit({ preventDefault() {} });
+  assert.match(ui.select('#form-error').textContent, /недостаточно места/);
+  assert.match(ui.html(), /workout-form/);
+  assert.equal(ui.select('[name="title"]').value, 'Новый заголовок');
+  assert.equal(ui.storage.raw, valid);
+});
 
 test('damaged diary only offers the exact original and is replaced only after confirmation', async t => {
   const ui = await openSettings(t, damaged);

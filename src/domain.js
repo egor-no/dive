@@ -273,7 +273,8 @@ export function parseBackup(value, today = dateKey()) {
     return { ...workout, blocks: workout.blocks.map(block => ({ ...block, exercises: block.exercises.map(normalizeLegacyResultMode) })) };
   });
 }
-export const backupJSON = workouts => JSON.stringify({ version: 4, exportedAt: new Date().toISOString(), workouts }, null, 2);
+export const backupJSON = (workouts, { compact = false } = {}) =>
+  JSON.stringify({ version: 4, exportedAt: new Date().toISOString(), workouts }, null, compact ? 0 : 2);
 export const chronological = (a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
 export const sortedWorkouts = workouts => [...workouts].sort((a, b) => chronological(b, a));
 export const pace = swim => swim.distance > 0 && swim.timeCs > 0 ? swim.timeCs / swim.distance : null;
