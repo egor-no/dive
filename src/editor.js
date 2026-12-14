@@ -316,7 +316,7 @@ export function mountEditor(w, { today, onSave, onDiscard, persisted = false, ge
     program: blocks().map(b => [b.dataset.id, exercises(b).map(e => [e.dataset.id, resultEditors.get(e.dataset.id).getDraft()])]),
     favorites: blocks().flatMap(b => [b, ...exercises(b)]).map(card => [card.dataset.id, favoriteDrafts.get(card.dataset.id) || {}]),
   }), onDiscard);
-  form.addEventListener('submit', event => {
+  form.addEventListener('submit', async event => {
     event.preventDefault();
     const error = form.querySelector('#form-error');
     try {
@@ -332,7 +332,7 @@ export function mountEditor(w, { today, onSave, onDiscard, persisted = false, ge
       }));
       const candidate = validateWorkout({ ...w, date: val(form, 'date'), title: val(form, 'title'),
         blocks: program, distance: blocks().length ? w.distance : num(form, 'distance'), durationCs: time(form, 'duration'), comment: val(form, 'comment') }, today());
-      onSave(candidate);
+      await onSave(candidate);
     } catch (reason) { error.textContent = reason.message; error.hidden = false; error.focus(); }
   });
   return { ...protection, dispose() { closeFavoriteDialog?.(); dragController.dispose(); protection.dispose(); } };
