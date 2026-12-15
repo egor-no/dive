@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   validDate, dateKey, shiftDate, monthKey, validateWorkout, validateExercise,
-  parseBackup, backupJSON, pace, formatTime, parseTime, formatCentiseconds,
-  regularity, summary, personalBests, previousResult, recordKey,
+  parseBackup, backupJSON, pace, formatTime, parseTime, formatCentiseconds, formatTotalDistance,
+  regularity, summary, personalBests, previousResult, recordKey, chronological, sortedWorkouts,
   monthlySeries, weeklySeries, paceSeries, createDemo, totalDistance, totalDuration,
   blockDistance, executionSequence, timedResults, migrateLegacyWorkout, migrateV2Workout,
   copyWorkout, templateWorkouts,
@@ -126,6 +126,33 @@ test('technique has a stable separate record key; style and distance stay distin
   assert.equal(best.find(r => recordKey(r) === '100:freestyle:ногами с доской').timeCs, 11900);
   assert.equal(best.find(r => recordKey(r) === '100:freestyle').timeCs, 10837);
 });
+test('chronological order uses actual instants across offsets and preserves backup timestamps', () => {
+  const timed = (id, createdAt) => training({ id, createdAt, blocks: [block({ exercises: [
+    exercise({ resultMode: 'best', results: [result(8000, null, id + '-time')] }),
+  ] })] });
+  const early = timed('z', '2026-10-01T10:00:00+05:00'); // 05:00 UTC
+  const late = timed('a', '2026-10-01T03:00:00-03:00'); // 06:00 UTC
+  const entries = parseBackup(backupJSON([late, early]), TODAY);
+  const history = paceSeries(entries, '100:freestyle');
+  assert.deepEqual(history.map(r => r.id), [early.id, late.id]);
+  assert.equal(previousResult(entries, history[1], TODAY).id, early.id);
+  assert.equal(personalBests(entries, TODAY)[0].id, early.id);
+  assert.deepEqual(sortedWorkouts(entries).map(w => w.id), [late.id, early.id]);
+  assert.deepEqual(JSON.parse(backupJSON(entries)).workouts.map(w => w.createdAt), [late.createdAt, early.createdAt]);
+});
+test('chronological order breaks equal instants by workout ID regardless of timestamp spelling', () => {
+  const a = training({ id: 'a', createdAt: '2026-10-01T12:00:00+05:00' });
+  const b = training({ id: 'b', createdAt: '2026-10-01T07:00:00.000Z' });
+  assert.ok(chronological(a, b) < 0);
+  assert.deepEqual(sortedWorkouts([a, b]), [b, a]);
+  assert.equal(chronological(a, { ...a, createdAt: b.createdAt }), 0);
+});
+test('chronological order prioritizes workout date and preserves ordinary UTC millisecond order', () => {
+  const backfilled = training({ id: 'c', date: '2026-09-30', createdAt: '2026-10-02T09:00:00.000Z' });
+  const early = training({ id: 'b', createdAt: '2026-10-01T08:00:00.001Z' });
+  const late = training({ id: 'a', createdAt: '2026-10-01T08:00:00.002Z' });
+  assert.deepEqual(sortedWorkouts([backfilled, early, late]), [late, early, backfilled]);
+});
 test('comparison follows round sequence, while ties preserve earlier result', () => {
   const w = training({ blocks: [block({ rounds: 2, exercises: [
     exercise({ results: [result(10800, 2, 'a2'), result(10800, 1, 'a1')] }),
@@ -191,6 +218,16 @@ test('regularity rounds a fractional interval up only for the reminder', () => {
   assert.equal(early.average, 7 / 3);
   assert.equal(early.overdue, false);
   assert.equal(summary(entries, '2026-10-11').overdue, true);
+});
+test('formatTotalDistance keeps totals below one kilometer in meters', () => {
+  for (const meters of [0, 1, 25, 999]) {
+    assert.deepEqual(formatTotalDistance(meters), { value: String(meters), unit: 'м' });
+  }
+});
+test('formatTotalDistance switches units at 1000 m and preserves meters without trailing zeros', () => {
+  for (const [meters, value] of [[1000, '1'], [1001, '1,001'], [1050, '1,05'], [1500, '1,5'], [12345678, '12\u00a0345,678']]) {
+    assert.deepEqual(formatTotalDistance(meters), { value, unit: 'км' });
+  }
 });
 test('summary counts known distances and Monday-based weeks', () => {
   const entries = [training({ id: 'a', date: '2026-09-30', distance: 500 }), training({ id: 'b', date: '2026-10-18', distance: 1000 }), training({ id: 'c', date: '2026-10-19' }), { ...example(), date: '2026-10-19' }];

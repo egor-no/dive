@@ -1,5 +1,6 @@
-import { dateKey, validDate, monthKey, totalDistance, blockDistance, sortedWorkouts, timedResults, recordKey, paceSeries } from './domain.js';
+import { dateKey, validDate, monthKey, totalDistance, blockDistance, sortedWorkouts } from './domain.js';
 import { favoriteDistances, styleDistances } from './statistics.js';
+import { periodRecords } from './achievements.js';
 
 export function monthLastDay(month) {
   if (!validDate(`${month}-01`)) throw new Error('Выберите корректный месяц и год.');
@@ -39,32 +40,7 @@ export function monthlySummary(workouts, month, today = dateKey()) {
   const previousMonth = monthKey(-1, `${month}-01`);
   const previous = history.filter(workout => workout.date.slice(0, 7) === previousMonth);
   const previousDistance = distanceOf(previous);
-  let newRecords = 0;
-  const records = [];
-  // Reuse the record key and execution order, including every round within a day.
-  // Earlier months establish the baseline; later improvements never erase events.
-  const keys = new Set(timedResults(selected).map(recordKey));
-  for (const key of keys) {
-    let bestCs = Infinity;
-    let previousBestCs = null;
-    let bestResult = null;
-    let eventCount = 0;
-    for (const result of paceSeries(history, key)) {
-      if (!Number.isSafeInteger(result.timeCs) || result.timeCs <= 0 || result.timeCs > 60480000) continue;
-      if (result.timeCs < bestCs) {
-        bestCs = result.timeCs;
-        if (result.date < `${month}-01`) previousBestCs = result.timeCs;
-        else {
-          newRecords++;
-          eventCount++;
-          bestResult = result;
-        }
-      }
-    }
-    if (bestResult) records.push({ ...bestResult, previousBestCs, eventCount,
-      improvementCs: previousBestCs === null ? null : previousBestCs - bestResult.timeCs });
-  }
-  records.sort((a, b) => a.distance - b.distance || a.style.localeCompare(b.style));
+  const { records, newRecords } = periodRecords(history, `${month}-01`, end);
   return {
     month, trainingCount: selected.length, distance,
     averageDistance: selected.length ? distance / selected.length : 0,

@@ -1,5 +1,5 @@
 import { STYLES, dateKey, chronological, totalDistance, exercisesOf, executionSequence,
-  personalBests, recordKey, formatCentiseconds } from './domain.js';
+  personalBests, recordKey, recordChange, formatCentiseconds } from './domain.js';
 import { styleDistances } from './statistics.js';
 import { CARD_WIDTH, CARD_HEIGHT, text, techniqueText, line, circle, base, canvasPNG } from './monthly-card.js';
 
@@ -43,9 +43,8 @@ export function workoutCardData(workouts, id, today = dateKey()) {
     .map(result => [recordKey(result), result]));
   const bests = personalBests([workout], today);
   const records = bests.flatMap(result => {
-    const prior = previous.get(recordKey(result));
-    return prior && result.timeCs >= prior.timeCs ? [] : [{ ...result,
-      previousTimeCs: prior?.timeCs ?? null, improvementCs: prior ? prior.timeCs - result.timeCs : null }];
+    const change = recordChange(result, previous.get(recordKey(result)));
+    return change ? [{ ...result, ...change }] : [];
   });
   return { id, date: workout.date, title: (workout.title || '').trim(), distance: totalDistance(workout),
     exerciseCount: exercises.length, longest: exercises.reduce((max, exercise) => Math.max(max, exercise.distance || 0), 0) || null,

@@ -1,4 +1,4 @@
-import { dateKey, personalBests, recordKey, paceSeries, regularity, totalDistance } from './domain.js';
+import { dateKey, personalBests, recordKey, recordChange, recordEvents, timedResults, regularity, totalDistance } from './domain.js';
 import { statisticsWorkouts, dailyPaceSeries } from './statistics.js';
 
 // All 18 distance/style combinations explicitly listed for the 25 m pool.
@@ -43,10 +43,8 @@ export function savedRecordNotices(before, after, savedId, today = dateKey()) {
     // Editing/replacing a filled slot or converting existing results is not a new swim.
     if (oldExercise?.results.length && (oldExercise.resultMode !== exercise.resultMode
       || recordKey(oldExercise) !== key || oldExercise.results.some(result => result.round === best.round && (result.repeat ?? null) === (best.repeat ?? null)))) return [];
-    const prior = previous.get(key);
-    if (prior && best.timeCs >= prior.timeCs) return [];
-    return [{ ...best, kind: prior ? 'record' : 'first', previousTimeCs: prior?.timeCs ?? null,
-      improvementCs: prior ? prior.timeCs - best.timeCs : null }];
+    const change = recordChange(best, previous.get(key));
+    return change ? [{ ...best, kind: change.previousTimeCs === null ? 'first' : 'record', ...change }] : [];
   });
 }
 
@@ -83,18 +81,30 @@ export function savedWorkoutNotices(before, after, savedId, today = dateKey()) {
 
 export function achievementHistory(workouts, key, today = dateKey()) {
   const selected = statisticsWorkouts(workouts, 'all', today);
-  // paceSeries preserves the same within-day order used by personalBests.
-  const results = paceSeries(selected, key).filter(result =>
-    Number.isSafeInteger(result.timeCs) && result.timeCs > 0 && result.timeCs <= 60480000);
-  const events = [];
-  let best = null;
-  for (const result of results) {
-    if (!best || result.timeCs < best.timeCs) {
-      events.push({ ...result, improvementCs: best ? best.timeCs - result.timeCs : null });
-      best = result;
-    }
-  }
-  const first = results[0] ?? null;
+  const events = recordEvents(workouts, key, today);
+  const first = events[0]?.result ?? null;
+  const best = events.at(-1)?.result ?? null;
   return { first, best, improvementCs: first ? first.timeCs - best.timeCs : null,
-    events: events.reverse(), daily: dailyPaceSeries(selected, key) };
+    events: events.reverse().map(({ result, improvementCs }) => ({ ...result, improvementCs })),
+    daily: dailyPaceSeries(selected, key) };
+}
+
+export function periodRecords(history, start, end, previousStart = start) {
+  const keys = new Set(timedResults(history.filter(w => w.date >= previousStart && w.date <= end)).map(recordKey));
+  const records = [];
+  let newRecords = 0, previousRecords = 0;
+  for (const key of keys) {
+    // Establish the baseline from the entire history before selecting events in the period.
+    const events = recordEvents(history, key, end);
+    const current = events.filter(event => event.result.date >= start);
+    previousRecords += events.filter(({ result }) => result.date >= previousStart && result.date < start).length;
+    if (!current.length) continue;
+    newRecords += current.length;
+    const previousBestCs = current[0].previousTimeCs;
+    const best = current.at(-1).result;
+    records.push({ ...best, previousBestCs, eventCount: current.length,
+      improvementCs: previousBestCs === null ? null : previousBestCs - best.timeCs });
+  }
+  records.sort((a, b) => a.distance - b.distance || a.style.localeCompare(b.style));
+  return { records, newRecords, previousRecords };
 }

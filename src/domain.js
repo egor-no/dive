@@ -275,9 +275,14 @@ export function parseBackup(value, today = dateKey()) {
 }
 export const backupJSON = (workouts, { compact = false } = {}) =>
   JSON.stringify({ version: 4, exportedAt: new Date().toISOString(), workouts }, null, compact ? 0 : 2);
-export const chronological = (a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
+export const chronological = (a, b) => a.date.localeCompare(b.date) || Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id.localeCompare(b.id);
 export const sortedWorkouts = workouts => [...workouts].sort((a, b) => chronological(b, a));
 export const pace = swim => swim.distance > 0 && swim.timeCs > 0 ? swim.timeCs / swim.distance : null;
+export function formatTotalDistance(meters) {
+  const inKm = meters >= 1000;
+  const value = inKm ? meters / 1000 : meters;
+  return { value: value.toLocaleString('ru-RU', { maximumFractionDigits: 3 }), unit: inKm ? 'км' : 'м' };
+}
 export function formatTime(seconds) {
   if (seconds === null || !Number.isFinite(seconds)) return '—';
   const rounded = Math.round(seconds);
@@ -298,13 +303,34 @@ export function timedResults(workouts) {
 export function previousResult(workouts, workout, today = dateKey()) {
   return timedResults(workouts.filter(w => w.date <= today)).filter(item => recordKey(item) === recordKey(workout) && swimOrder(item, workout) < 0).sort((a, b) => swimOrder(b, a))[0] ?? null;
 }
-export function personalBests(workouts, today = dateKey()) {
+export function recordChange(result, previous) {
+  const { timeCs } = result;
+  if (!Number.isSafeInteger(timeCs) || timeCs <= 0 || timeCs > 60480000) return null;
+  if (previous && timeCs >= previous.timeCs) return null;
+  return { previousTimeCs: previous?.timeCs ?? null, improvementCs: previous ? previous.timeCs - timeCs : null };
+}
+
+// Keep the original swim as the best. Only history and reports need every record event.
+function collectRecords(orderedResults, onRecord) {
   const records = new Map();
-  for (const workout of timedResults(workouts.filter(w => w.date <= today)).sort(swimOrder)) {
-    const key = recordKey(workout);
-    if (!records.has(key) || workout.timeCs < records.get(key).timeCs) records.set(key, workout);
+  for (const result of orderedResults) {
+    const key = recordKey(result);
+    const change = recordChange(result, records.get(key));
+    if (!change) continue;
+    records.set(key, result);
+    onRecord?.(result, change);
   }
+  return records;
+}
+export function personalBests(workouts, today = dateKey()) {
+  const records = collectRecords(timedResults(workouts.filter(w => w.date <= today)).sort(swimOrder));
   return [...records.values()].sort((a, b) => a.distance - b.distance || a.style.localeCompare(b.style));
+}
+export function recordEvents(workouts, key, today = dateKey()) {
+  const events = [];
+  const results = paceSeries(workouts.filter(w => w.date <= today), key);
+  collectRecords(results, (result, change) => events.push({ result, ...change }));
+  return events;
 }
 export function regularity(workouts, today = dateKey()) {
   const days = [...new Set(workouts.filter(w => w.date <= today).map(w => w.date))].sort();

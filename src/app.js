@@ -1,5 +1,5 @@
 import {
-  STYLES, dateKey, monthKey, validateWorkout, summary, sortedWorkouts, formatTime,
+  STYLES, dateKey, monthKey, validateWorkout, summary, sortedWorkouts, formatTime, formatTotalDistance,
   pace, personalBests, previousResult, dayNumber,
   recordKey, createDemo, parseBackup, totalDistance, totalDuration,
   exercisesOf, blockDistance, formatCentiseconds, timedResults, copyWorkout, templateWorkouts,
@@ -254,6 +254,7 @@ function reportAnnouncements() {
 
 function dashboard(stats) {
   const rhythm = regularityText(stats);
+  const distance = formatTotalDistance(stats.monthDistance);
   const recent = sortedWorkouts(workouts.filter(w => w.date <= today)).slice(0, 3);
   const todayWorkout = !demo && stats.lastDate === today
     ? sortedWorkouts(workouts.filter(w => w.date === today && canShareWorkout(w, today)))[0] : null;
@@ -261,7 +262,7 @@ function dashboard(stats) {
     <section class="journal-month" aria-labelledby="month-heading">
       <div class="journal-section-heading"><h2 id="month-heading">Этот месяц <span>/ ${dateLabel(`${today.slice(0, 7)}-01`, { month: 'long' })}</span></h2><a href="#stats" class="text-link">Вся статистика ${icon('arrow')}</a></div>
       <div class="journal-metrics">
-        <div class="journal-distance"><span class="journal-label">Дистанция за месяц</span><div><strong>${number(stats.monthDistance / 1000)}</strong><span>км</span></div><p>Каждый метр имеет значение</p></div>
+        <div class="journal-distance"><span class="journal-label">Дистанция за месяц</span><div><strong>${distance.value}</strong><span>${distance.unit}</span></div><p>Каждый метр имеет значение</p></div>
         <dl class="journal-facts">
           <div><dt>${icon('wave')}<span>Тренировок за месяц</span></dt><dd>${number(stats.monthCount)}</dd></div>
           <div><dt>${icon('clock')}<span>Последний раз</span></dt><dd>${stats.lastDate ? dateLabel(stats.lastDate, { day: 'numeric', month: 'short' }).replace('.', '') : '—'}</dd></div>
@@ -340,6 +341,7 @@ function barChart(series, metric, label, unit, daily = false) {
 }
 function statistics() {
   const { selected, stats, chartSeries, records, favorites } = statisticsData(workouts, statsPeriod, today);
+  const distance = formatTotalDistance(stats.distance);
   recordPreview ??= createRecordPreview(personalBests(workouts, today));
   const previewRecords = recordPreview(records);
   if (!records.some(w => recordKey(w) === selectedPace)) selectedPace = records[0] ? recordKey(records[0]) : '';
@@ -371,7 +373,7 @@ function statistics() {
     </div>
   </div>
     <section class="stats-overview" aria-label="Общие показатели за выбранный период">
-    <article class="stats-distance"><h2>Вся дистанция</h2><div class="stats-distance-value">${number(stats.distance / 1000)}<span>км</span></div><p>${stats.unknownDistance ? `${stats.unknownDistance} ${plural(stats.unknownDistance, 'запись', 'записи', 'записей')} без дистанции` : 'Каждый известный метр'}</p></article>
+    <article class="stats-distance"><h2>Вся дистанция</h2><div class="stats-distance-value">${distance.value}<span>${distance.unit}</span></div><p>${stats.unknownDistance ? `${stats.unknownDistance} ${plural(stats.unknownDistance, 'запись', 'записи', 'записей')} без дистанции` : 'Каждый известный метр'}</p></article>
     <div class="stats-facts">
       ${statCard('Всего тренировок', number(stats.total), '', `${stats.days} ${plural(stats.days, 'день', 'дня', 'дней')} посещения бассейна`, 'wave')}
       ${statCard('Средний перерыв', stats.average === null ? '—' : number(stats.average), stats.average === null ? '' : 'дн.', 'Между тренировочными днями', 'rhythm')}

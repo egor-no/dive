@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { achievementHistory } from '../src/achievements.js';
+import { achievementHistory, savedRecordNotices } from '../src/achievements.js';
 import { personalBests, recordKey } from '../src/domain.js';
+import { monthlySummary } from '../src/monthly-summary.js';
+import { yearlyReport } from '../src/yearly-summary.js';
+import { workoutCardData } from '../src/workout-card.js';
+import { statisticsData } from '../src/statistics.js';
 
 const TODAY = '2026-11-08';
 const KEY = '100:freestyle';
@@ -84,4 +88,80 @@ test('future and invalid results are excluded and best-only results keep their o
   assert.equal(history.best.resultId, 'best-only');
   assert.equal(history.best.round, null);
   assert.deepEqual(history.daily.map(p => [p.date, p.timeCs]), [['2026-10-01', 6000], [TODAY, 5001]]);
+});
+
+test('record history, reports, card and save agree on the winner but use their own baselines', () => {
+  const early = { ...swim('2026-10-17', 8002), createdAt: '2026-10-17T10:00:00+05:00' };
+  const repeats = exercise([8002, 8001, 8001, 8000]);
+  repeats.results.reverse();
+  const late = workout('2026-10-17', [block([repeats], 4)], { createdAt: '2026-10-17T03:00:00-03:00' });
+  const before = [swim('2026-11-09', 5000), early, swim('2026-09-30', 8100), swim('2026-02-01', 8003),
+    swim('2025-12-31', 9000), swim('2024-01-01', 8004)];
+  const entries = [late, ...before];
+  const original = structuredClone(entries);
+  const history = achievementHistory(entries, KEY, TODAY);
+  const month = monthlySummary(entries, '2026-10', TODAY);
+  const year = yearlyReport(entries, 2026, TODAY);
+  const card = workoutCardData(entries, late.id, TODAY);
+  const notices = savedRecordNotices(before, entries, late.id, TODAY);
+  assert.deepEqual(history.events.map(e => [e.timeCs, e.improvementCs]),
+    [[8000, 1], [8001, 1], [8002, 1], [8003, 1], [8004, null]]);
+  assert.equal(history.improvementCs, 4);
+  for (const [report, count, baseline] of [[month, 3, 8003], [year, 4, 8004]]) {
+    assert.equal(report.newRecords, count);
+    assert.equal(report.records.length, 1);
+    assert.equal(report.records[0].eventCount, count);
+    assert.equal(report.records[0].previousBestCs, baseline);
+    assert.equal(report.records[0].improvementCs, baseline - 8000);
+  }
+  assert.equal(year.changes.newRecords, 4); // No improvement in 2025.
+  assert.equal(card.kind, 'records');
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].kind, 'record');
+  for (const item of [card.results[0], notices[0]]) {
+    assert.equal(item.previousTimeCs, 8002);
+    assert.equal(item.improvementCs, 2);
+  }
+  for (const item of [history.best, month.records[0], year.records[0], card.results[0], notices[0]]) {
+    assert.equal(item.resultId, personalBests(entries, TODAY)[0].resultId);
+  }
+  assert.deepEqual(entries, original);
+});
+
+test('first technique result stays distinct across sections and a later tie never replaces it', () => {
+  const old = [swim('2025-10-01', 5000), swim('2025-10-01', 4500, { distance: 50, technique: 'в ластах' }),
+    swim('2025-10-01', 5200, { style: 'backstroke', technique: 'в ластах' })];
+  const first = workout('2026-10-01', [block([exercise([6201, 6200], { technique: ' В  ЛАСТАХ ' })], 2)]);
+  const tie = swim('2026-10-02', 6200, { technique: 'в ластах' });
+  const entries = [tie, first, ...old];
+  const history = achievementHistory(entries, '100:freestyle:в ластах', TODAY);
+  assert.deepEqual(history.events.map(e => e.improvementCs), [1, null]);
+  assert.equal(history.daily.length, 2);
+  for (const report of [monthlySummary(entries, '2026-10', TODAY), yearlyReport(entries, 2026, TODAY)]) {
+    assert.equal(report.newRecords, 2);
+    assert.equal(report.records.length, 1);
+    assert.equal(report.records[0].id, first.id);
+    assert.equal(report.records[0].previousBestCs, null);
+    assert.equal(report.records[0].improvementCs, null);
+  }
+  const notice = savedRecordNotices(old, [first, ...old], first.id, TODAY)[0];
+  assert.equal(notice.kind, 'first');
+  assert.equal(notice.improvementCs, null);
+  assert.equal(workoutCardData(entries, first.id, TODAY).results[0].improvementCs, null);
+  assert.equal(workoutCardData(entries, tie.id, TODAY).kind, 'bests');
+  assert.deepEqual(savedRecordNotices([first, ...old], entries, tie.id, TODAY), []);
+});
+
+test('a backfilled record belongs to its original period without triggering a present-day notice', () => {
+  const past = swim('2025-10-15', 8500);
+  const newer = swim('2025-12-01', 8000);
+  const slower = swim(TODAY, 9000);
+  const before = [newer, slower];
+  const entries = [past, ...before];
+  assert.equal(monthlySummary(entries, '2025-10', TODAY).newRecords, 1);
+  assert.equal(workoutCardData(entries, past.id, TODAY).kind, 'records');
+  assert.deepEqual(savedRecordNotices(before, entries, past.id, TODAY), []);
+  assert.equal(statisticsData(entries, 'month', TODAY).records[0].id, slower.id);
+  assert.equal(yearlyReport(entries, 2026, TODAY).newRecords, 0);
+  assert.equal(personalBests(entries, TODAY)[0].id, newer.id);
 });

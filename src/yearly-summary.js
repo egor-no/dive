@@ -1,26 +1,6 @@
-import { dateKey, validDate, monthlySeries, totalDistance, blockDistance, sortedWorkouts, recordKey, timedResults } from './domain.js';
+import { dateKey, validDate, monthlySeries, totalDistance, blockDistance, sortedWorkouts } from './domain.js';
 import { favoriteDistances, styleDistances } from './statistics.js';
-import { achievementHistory } from './achievements.js';
-
-function yearRecords(history, start, previousStart, end) {
-  const keys = new Set(timedResults(history.filter(w => w.date >= previousStart)).map(recordKey));
-  const records = [];
-  let newRecords = 0, previousRecords = 0;
-  for (const key of keys) {
-    // History is newest first. The first older event is the record entering the year.
-    const { events } = achievementHistory(history, key, end);
-    const current = events.filter(event => event.date >= start);
-    previousRecords += events.filter(event => event.date >= previousStart && event.date < start).length;
-    if (!current.length) continue;
-    newRecords += current.length;
-    const best = current[0];
-    const previousBestCs = events[current.length]?.timeCs ?? null;
-    records.push({ ...best, previousBestCs, eventCount: current.length,
-      improvementCs: previousBestCs === null ? null : previousBestCs - best.timeCs });
-  }
-  records.sort((a, b) => a.distance - b.distance || a.style.localeCompare(b.style));
-  return { records, newRecords, previousRecords };
-}
+import { periodRecords } from './achievements.js';
 
 export function yearlyReport(workouts, year, today = dateKey()) {
   const start = `${year}-01-01`;
@@ -30,7 +10,7 @@ export function yearlyReport(workouts, year, today = dateKey()) {
   const history = workouts.filter(w => w.date <= end);
   const selected = history.filter(w => w.date >= start);
   const previous = history.filter(w => w.date >= previousStart && w.date < start);
-  const { records, newRecords, previousRecords } = yearRecords(history, start, previousStart, end);
+  const { records, newRecords, previousRecords } = periodRecords(history, start, end, previousStart);
   const months = monthlySeries(selected, `${year}-12-31`, 12).map(month =>
     month.key > today.slice(0, 7) ? { ...month, future: true, distance: null, count: null } : { ...month, future: false });
   const distance = months.reduce((sum, month) => sum + (month.distance ?? 0), 0);
