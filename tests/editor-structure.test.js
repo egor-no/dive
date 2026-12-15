@@ -19,7 +19,7 @@ const program = () => [
 const workout = blocks => ({ id: 'w', date: TODAY, createdAt: `${TODAY}T08:00:00Z`, title: 'Программа',
   comment: 'Хорошо', status: 'COMPLETED', distance: null, durationCs: null, style: '', blocks });
 
-test('new exercises offer only best/each, while existing rounds remain editable without conversion', () => {
+test('only best/each are selectable and multiple legacy round times stay read-only without conversion', () => {
   const fresh = newBlock().exercises[0];
   assert.equal(fresh.resultMode, 'best');
   for (const mode of ['best', 'each']) {
@@ -29,14 +29,16 @@ test('new exercises offer only best/each, while existing rounds remain editable 
   }
   const old = exercise('legacy', { resultMode: 'rounds', results: [result('old1', 1, null, 5001), result('old3', 3, null, 4999)] });
   const html = resultsEditorHTML(old, 3);
-  assert.match(html, /value="rounds" selected/);
-  assert.match(html, /прежний режим/);
+  assert.doesNotMatch(html, /value="rounds"/);
+  assert.match(html, /class="result-mode-label" hidden/);
+  assert.match(html, /не объединены и доступны только для просмотра/);
+  assert.match(html, /Лучшее: 49\.99 с · 2 из 3/);
   const draft = resultDraft(old);
-  assert.deepEqual(readResultDraft(draft).results, old.results);
-  assert.throws(() => changeResultMode(draft, 'best'));
-  assert.throws(() => changeResultMode(draft, 'each'));
-  draft.entries[1].value = '49.98';
-  assert.deepEqual(readResultDraft(draft).results, [old.results[0], { ...old.results[1], timeCs: 4998 }]);
+  assert.throws(() => changeResultMode(draft, 'best'), /Режим нельзя изменить/);
+  assert.throws(() => changeResultMode(draft, 'each'), /Режим нельзя изменить/);
+  assert.deepEqual(readResultDraft(draft), { resultMode: 'rounds', results: old.results });
+  const original = workout([block('legacy-block', 3, [old])]);
+  assert.deepEqual(parseBackup(backupJSON([original]), TODAY), [original]);
 });
 
 test('duplicated block preserves its whole plan with fresh IDs and no measured data', () => {

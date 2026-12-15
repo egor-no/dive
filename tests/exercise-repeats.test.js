@@ -107,8 +107,8 @@ test('increases and safe reductions preserve times; unsafe reductions and mode c
   for (const mode of ['best', 'rounds', 'each']) {
     const empty = { mode, entries: [] };
     for (const next of ['best', 'each']) assert.deepEqual(changeResultMode(empty, next), { mode: next, entries: [] });
-    if (mode === 'rounds') assert.deepEqual(changeResultMode(empty, 'rounds'), empty);
-    else assert.throws(() => changeResultMode(empty, 'rounds'));
+    assert.throws(() => changeResultMode(empty, 'rounds'), /Выберите/);
+    assert.deepEqual(empty, { mode, entries: [] });
   }
 });
 
@@ -183,14 +183,20 @@ test('duplication keeps repetition plans but no measured times or identities', (
   assert.equal(exerciseNeedsDeleteConfirmation({ repeats: '2' }, { mode: 'rounds', entries: [] }), true);
 });
 
-test('form contains repeat input; one execution hides mode controls without changing the mode', () => {
+test('one execution hides mode controls, keeps best/each and normalizes legacy rounds to best', () => {
   assert.match(editorHTML(workout()), /name="exercise-repeats" value="2"/);
-  for (const mode of ['best', 'rounds', 'each']) {
+  for (const [mode, expected] of [['best', 'best'], ['rounds', 'best'], ['each', 'each']]) {
     const e = exercise({ repeats: 1, resultMode: mode });
-    assert.match(resultsEditorHTML(e, 1), /class="result-mode-label" hidden/);
-    assert.match(resultsEditorHTML(e, 1), /class="result-round-navigation" hidden/);
-    assert.match(resultsEditorHTML(e, 1), new RegExp(`value="${mode}" selected`));
-    assert.doesNotMatch(resultsEditorHTML({ ...e, repeats: 2 }, 1), /class="result-mode-label" hidden/);
+    const single = resultsEditorHTML(e, 1);
+    const multiple = resultsEditorHTML({ ...e, repeats: 2 }, 1);
+    assert.match(single, /class="result-mode-label" hidden/);
+    assert.match(single, /class="result-round-navigation" hidden/);
+    assert.doesNotMatch(multiple, /class="result-mode-label" hidden/);
+    for (const html of [single, multiple]) {
+      assert.match(html, new RegExp(`value="${expected}" selected`));
+      assert.doesNotMatch(html, /value="rounds"/);
+    }
+    assert.deepEqual(mountResultsEditor(resultRoot(), e, 1).read(), { resultMode: expected, results: [] });
   }
 });
 

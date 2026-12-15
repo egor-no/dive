@@ -117,20 +117,30 @@ test('card favorites disappear when absent and retain the entire long technique 
 test('long distances fit the reserved metric columns without crossing neighboring labels', () => {
   const data = { ...cardData(), averageDistance: 12345678.9, longestWorkout: { distance: 987654321 }, newRecords: 12345 };
   const size = item => Number(item.font.match(/([\d.]+)px/)[1]);
+  const left = item => item.x - (item.align === 'right' ? item.width : item.align === 'center' ? item.width / 2 : 0);
+  const average = data.averageDistance.toLocaleString('ru-RU') + ' м';
+  const longest = data.longestWorkout.distance.toLocaleString('ru-RU') + ' м';
+  const records = data.newRecords.toLocaleString('ru-RU');
+  const count = data.trainingCount.toLocaleString('ru-RU');
+  // Text, baseline coordinates, and the available horizontal interval in the PNG.
   const boxes = {
-    paper: [{ x: 64, y: 771, right: 344 }, { x: 436, y: 886, right: 1001 }, { x: 746, y: 739, right: 1016 }],
-    night: [{ x: 64, y: 1113, right: 332 }, { x: 365, y: 1113, right: 627 }],
-    poster: [{ x: 64, y: 1214, right: 354 }, { x: 414, y: 1214, right: 690 }, { x: 750, y: 1214, right: 1016 }],
+    paper: [[count, 64, 771, 64, 344], [average, 436, 886, 436, 1001],
+      [longest, 746, 739, 746, 1016], [records, 685, 1085, 685, 1015]],
+    night: [[count, 898, 364, 792.5, 1003.5], [average, 64, 1112, 64, 384],
+      [longest, 440, 1132, 440, 738], [records, 888, 904, 779, 997]],
+    'avant-garde': [[count, 752, 395, 658, 846], [average, 640, 924, 640, 1016],
+      [longest, 520, 1104, 520, 866], [records, 930, 675, 840, 1020]],
   };
   for (const design of CARD_DESIGNS) {
     const output = recordingCanvas(); renderMonthCard(output.canvas, data, design);
-    for (const box of boxes[design]) {
-      const value = output.written.find(item => item.x === box.x && item.y === box.y);
-      assert.ok(value && value.width > 0);
-      assert.ok(value.x + value.width <= box.right + .001, `${design}: ${value.value}`);
+    for (const [label, x, y, min, max] of boxes[design]) {
+      const value = output.written.find(item => item.x === x && item.y === y);
+      assert.equal(value?.value, label, `${design}: ${label}`);
+      assert.ok(value.width > 0);
+      assert.ok(left(value) >= min - .001 && left(value) + value.width <= max + .001, `${design}: ${label}`);
     }
     const longestCaption = output.written.find(item => item.value === 'САМАЯ ДЛИННАЯ');
-    const longestValue = output.written.find(item => item.value === new Intl.NumberFormat('ru-RU').format(987654321) + ' м');
+    const longestValue = output.written.find(item => item.value === longest);
     assert.ok(longestValue.y < longestCaption.y - size(longestCaption));
     if (design === 'paper') {
       const count = output.written.find(item => item.x === 64 && item.y === 771);
@@ -141,7 +151,7 @@ test('long distances fit the reserved metric columns without crossing neighborin
       assert.ok(lastCaption.y < average.y - size(average));
     }
     for (const item of output.written.filter(item => item.y >= 1100)) {
-      assert.ok(item.x >= 0 && item.x + item.width <= 1080.001 && item.y < 1350);
+      assert.ok(left(item) >= 0 && left(item) + item.width <= 1080.001 && item.y < 1350);
     }
   }
 });

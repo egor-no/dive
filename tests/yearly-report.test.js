@@ -69,7 +69,7 @@ test('records use the whole history, count only strict improvements, and group e
   assert.equal(fins.improvementCs, null);
 });
 
-test('annual page defaults to the current year, preserves fractional pool lengths and handles an empty year', () => {
+test('annual page selects the latest recorded year, preserves fractional pool lengths and handles an empty diary', () => {
   const entries = [visit('2026-01-01', 75)];
   const html = yearSummaryPage(entries, null, today);
   assert.match(html, /value="2026" selected/);
@@ -77,19 +77,31 @@ test('annual page defaults to the current year, preserves fractional pool length
   assert.match(html, /1,5<\/strong> длины 50-метрового бассейна/);
   assert.equal((html.match(/class="year-track"/g) ?? []).length, 12);
   assert.equal((html.match(/<li class="year-high"/g) ?? []).length, 1);
-  const empty = yearSummaryPage(entries, 2025, today);
+  assert.equal(yearSummaryPage(entries, 2025, today), html);
+  const older = [visit('2022-11-01', 500), visit('2024-04-02', 600), visit('2024-06-02', 700), visit('2026-12-01', 800)];
+  const options = page => [...page.matchAll(/<option value="(\d{4})"( selected)?/g)].map(m => [m[1], Boolean(m[2])]);
+  assert.deepEqual(options(yearSummaryPage(older, null, today)), [['2024', true], ['2022', false]]);
+  assert.deepEqual(options(yearSummaryPage(older, 2022, today)), [['2024', false], ['2022', true]]);
+
+  const empty = yearSummaryPage([], null, today);
+  assert.match(empty, /<select id="report-year" disabled>/);
   assert.match(empty, /пока нет записанных тренировок/);
   assert.doesNotMatch(empty, /year-journey/);
-  assert.doesNotMatch(empty, /year-high|year-ahead|month-change|NaN|Infinity|undefined|Скачать PNG/);
+  assert.doesNotMatch(empty, /year-high|month-change|NaN|Infinity|undefined|Скачать PNG/);
+  assert.equal((empty.match(/<li class="year-ahead"/g) ?? []).length, 6);
+  assert.equal((empty.match(/<li class="" title="[^"]+ — 0 м"/g) ?? []).length, 6);
+  assert.doesNotMatch(yearSummaryPage([], null, '2026-12-31'), /year-ahead/);
 });
 
 test('distance facts distinguish a near, exact, longer, half and double distance', () => {
-  const text = meters => selectDistanceFact(meters, 2026).text;
-  assert.match(text(42000), /почти марафонская дистанция/);
-  assert.match(text(42195), /ровно марафонская дистанция/);
-  assert.match(text(42500), /больше, чем марафонская дистанция/);
-  assert.match(text(37000), /половина длины Невы/);
-  assert.match(text(84390), /дважды пробежать марафон/);
+  const text = (meters, year = 2026) => selectDistanceFact(meters, year).text;
+  // A marathon and twice a half marathon are equally close. The year selects the comparison.
+  assert.equal(text(42000, 2028), 'Это почти марафонская дистанция (42,195 км).');
+  assert.equal(text(42000), 'Это примерно как дважды пробежать полумарафон (21,0975 км).');
+  assert.equal(text(42195), 'Это ровно марафонская дистанция (42,195 км).');
+  assert.equal(text(42500), 'Это больше, чем марафонская дистанция (42,195 км).');
+  assert.equal(text(37000), 'Это примерно половина длины Невы от Ладожского озера до Финского залива (74 км).');
+  assert.equal(text(84390), 'Это как дважды пробежать марафон (42,195 км).');
 });
 
 test('distance facts stay stable for the same year and handle small or missing totals', () => {
