@@ -311,7 +311,7 @@ export function regularity(workouts, today = dateKey()) {
   const lastDate = days.at(-1) ?? null;
   const average = days.length < 2 ? null : (dayNumber(lastDate) - dayNumber(days[0])) / (days.length - 1);
   const elapsed = lastDate ? dayNumber(today) - dayNumber(lastDate) : null;
-  return { days: days.length, lastDate, average, elapsed, overdue: average !== null && elapsed > Math.max(average * 1.5, average + 1) };
+  return { days: days.length, lastDate, average, elapsed, overdue: isSwimReminderDue({ average, elapsed }) };
 }
 export const isSwimReminderDue = ({ average, elapsed }) =>
   average !== null && elapsed !== null && elapsed >= Math.ceil(average);

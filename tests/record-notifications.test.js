@@ -177,14 +177,16 @@ test('year needs an earlier month in the same year and replaces only a strict mo
 });
 
 test('return follows the dashboard threshold before saving, only once and only today', () => {
-  // Average 2.5 days: the dashboard is warm on day 3 even though regularity.overdue is still false.
+  // An average interval of 2.5 days triggers the reminder on day 3.
   const before = ['2026-11-08', '2026-11-10', '2026-11-13', '2026-11-13', '2026-11-20'].map(date => workout(date));
   const saved = workout(TODAY);
   assert.deepEqual(added(before, saved), [{ kind: 'return' }]);
   assert.deepEqual(added(before, workout('2026-11-15'), '2026-11-15'), []);
   assert.deepEqual(added(before, workout('2026-11-15')), []);
   assert.deepEqual(added([...before, saved], workout(TODAY)), []);
+  assert.deepEqual(added([], saved), []);
   assert.deepEqual(added([before[0]], saved), []);
+  assert.deepEqual(added([workout('2026-11-12'), workout('2026-11-14')], saved), [{ kind: 'return' }]);
 });
 
 test('record, yearly distance and return share one queue; edits, repeated saves and future dates add nothing', () => {

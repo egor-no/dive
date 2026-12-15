@@ -1,5 +1,5 @@
 import {
-  STYLES, dateKey, monthKey, validateWorkout, summary, isSwimReminderDue, sortedWorkouts, formatTime,
+  STYLES, dateKey, monthKey, validateWorkout, summary, sortedWorkouts, formatTime,
   pace, personalBests, previousResult, dayNumber,
   recordKey, createDemo, parseBackup, totalDistance, totalDuration,
   exercisesOf, blockDistance, formatCentiseconds, timedResults, copyWorkout, templateWorkouts,
@@ -151,7 +151,7 @@ function regularityText(stats) {
       : `В среднем вы возвращаетесь в бассейн каждые ${number(stats.average)} дн. Продолжайте так, как комфортно вам.`,
     tag: 'Без спешки и давления', image: 'rhythm-today.png', warm: false,
   };
-  if (!isSwimReminderDue(stats)) return null;
+  if (!stats.overdue) return null;
   return {
     title: 'Кажется, пора поплавать!',
     text: `Ваш привычный интервал — ${number(stats.average)} дн. Возможно, самое время запланировать встречу с водой.`,
@@ -728,7 +728,7 @@ function showSettings() {
     <div class="settings-item"><div><h3>Восстановление из файла</h3><p>JSON до ${MAX_BACKUP_MIB} МиБ. Перед заменой покажем состав копии.</p></div><button class="button secondary small" data-action="choose-import" ${demo ? 'disabled' : ''}>${icon('upload')}Импорт</button><input id="import-file" type="file" accept=".json,application/json" hidden></div>
     <div id="import-error" class="form-error" role="alert" hidden></div>
     <div class="settings-item"><div><h3>Посмотреть пример</h3><p>Знакомство с заполненным дневником.<br>Ваши записи останутся на месте.</p></div><button class="button secondary small" data-action="${demo ? 'demo-off' : 'demo-on'}">${demo ? 'Выйти' : 'Открыть'}</button></div>
-    <div class="settings-footnote"><strong>Как считаем регулярность</strong><p>Среднее между уникальными днями за всю историю. Мягкое напоминание появляется, когда пауза больше 1,5 среднего интервала и больше среднего интервала на один день.</p><p>Нырок · версия 1.0 · всё в вашем ритме</p></div>`);
+    <div class="settings-footnote"><strong>Как считаем регулярность</strong><p>Если вы плавали хотя бы в два разных дня, мы считаем средний интервал между днями тренировок за всю историю и округляем его вверх до целого дня. Напоминание появляется, когда с последней тренировки прошло столько дней или больше.</p><p>Нырок · версия 1.0 · всё в вашем ритме</p></div>`);
   document.querySelector('#import-file').addEventListener('change', async event => {
     const file = event.target.files[0];
     if (!file) return;

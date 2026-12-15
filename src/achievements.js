@@ -1,4 +1,4 @@
-import { dateKey, personalBests, recordKey, paceSeries, regularity, isSwimReminderDue, totalDistance } from './domain.js';
+import { dateKey, personalBests, recordKey, paceSeries, regularity, totalDistance } from './domain.js';
 import { statisticsWorkouts, dailyPaceSeries } from './statistics.js';
 
 // All 18 distance/style combinations explicitly listed for the 25 m pool.
@@ -75,7 +75,7 @@ export function savedWorkoutNotices(before, after, savedId, today = dateKey()) {
       notices.push({ kind: 'longest-month', distance, previousDistance: monthMax });
     }
   }
-  if (saved.date === today && isSwimReminderDue(regularity(before, today))) {
+  if (saved.date === today && regularity(before, today).overdue) {
     notices.push({ kind: 'return' });
   }
   return notices;

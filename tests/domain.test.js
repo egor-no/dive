@@ -164,15 +164,33 @@ test('existing future dates survive JSON round trips regardless of legacy status
     assert.deepEqual(parseBackup(backupJSON([w]), TODAY), [w]);
   }
 });
-test('regularity uses unique dates of both legacy statuses and retains reminder threshold', () => {
-  assert.equal(regularity([], TODAY).average, null);
-  assert.equal(regularity([training(), training({ id: 'two' })], TODAY).average, null);
+test('regularity needs two distinct training days and ignores future entries', () => {
+  const future = training({ id: 'future', date: '2026-10-22' });
+  for (const entries of [[], [future], [training()], [training(), training({ id: 'two' }), future]]) {
+    const stats = regularity(entries, TODAY);
+    assert.equal(stats.average, null);
+    assert.equal(stats.overdue, false);
+  }
+  const today = regularity([training(), training({ id: 'today', date: TODAY }), future], TODAY);
+  assert.equal(today.elapsed, 0);
+  assert.equal(today.average, 20);
+  assert.equal(today.overdue, false);
+});
+test('regularity uses unique dates of both legacy statuses and reminds at the exact interval', () => {
   const entries = [training(), training({ id: 'duplicate' }), training({ id: 'two', date: '2026-10-05' }), training({ id: 'plan', status: 'PLANNED', date: '2026-10-03' })];
   assert.equal(regularity(entries, '2026-10-08').average, 2);
   assert.equal(regularity(entries, '2026-10-08').days, 3);
-  assert.equal(regularity(entries, '2026-10-08').overdue, false);
-  assert.equal(regularity(entries, '2026-10-09').overdue, true);
+  assert.equal(regularity(entries, '2026-10-06').overdue, false);
+  assert.equal(regularity(entries, '2026-10-07').overdue, true);
+  assert.equal(regularity(entries, '2026-10-08').overdue, true);
   assert.equal(regularity([training({ date: '2026-03-28' }), training({ date: '2026-03-30' })], TODAY).average, 2);
+});
+test('regularity rounds a fractional interval up only for the reminder', () => {
+  const entries = ['01', '03', '05', '08', '20'].map(day => training({ id: day, date: '2026-10-' + day }));
+  const early = summary(entries, '2026-10-10');
+  assert.equal(early.average, 7 / 3);
+  assert.equal(early.overdue, false);
+  assert.equal(summary(entries, '2026-10-11').overdue, true);
 });
 test('summary counts known distances and Monday-based weeks', () => {
   const entries = [training({ id: 'a', date: '2026-09-30', distance: 500 }), training({ id: 'b', date: '2026-10-18', distance: 1000 }), training({ id: 'c', date: '2026-10-19' }), { ...example(), date: '2026-10-19' }];
