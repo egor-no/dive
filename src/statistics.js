@@ -35,7 +35,7 @@ export function statisticsData(workouts, period = 'all', today = dateKey()) {
       distance: future ? null : items.reduce((sum, workout) => sum + (totalDistance(workout) ?? 0), 0) };
   }) : period === 'month' ? monthWeekSeries(workouts, today) : monthlySeries(workouts, today);
   return { selected, stats: { ...stats, averageDistance: stats.total ? stats.distance / stats.total : 0 },
-    chartSeries, records: personalBests(selected), favorites: favoriteDistances(selected) };
+    chartSeries, records: personalBests(selected, today), favorites: favoriteDistances(selected) };
 }
 
 export function favoriteDistances(selected) {

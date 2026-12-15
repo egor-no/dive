@@ -295,12 +295,12 @@ export function timedResults(workouts) {
       date: w.date, createdAt: w.createdAt, title: w.title,
     })))));
 }
-export function previousResult(workouts, workout) {
-  return timedResults(workouts).filter(item => recordKey(item) === recordKey(workout) && swimOrder(item, workout) < 0).sort((a, b) => swimOrder(b, a))[0] ?? null;
+export function previousResult(workouts, workout, today = dateKey()) {
+  return timedResults(workouts.filter(w => w.date <= today)).filter(item => recordKey(item) === recordKey(workout) && swimOrder(item, workout) < 0).sort((a, b) => swimOrder(b, a))[0] ?? null;
 }
-export function personalBests(workouts) {
+export function personalBests(workouts, today = dateKey()) {
   const records = new Map();
-  for (const workout of timedResults(workouts).sort(swimOrder)) {
+  for (const workout of timedResults(workouts.filter(w => w.date <= today)).sort(swimOrder)) {
     const key = recordKey(workout);
     if (!records.has(key) || workout.timeCs < records.get(key).timeCs) records.set(key, workout);
   }

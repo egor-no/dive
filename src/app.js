@@ -254,6 +254,7 @@ function reportAnnouncements() {
 
 function dashboard(stats) {
   const rhythm = regularityText(stats);
+  const recent = sortedWorkouts(workouts.filter(w => w.date <= today)).slice(0, 3);
   const todayWorkout = !demo && stats.lastDate === today
     ? sortedWorkouts(workouts.filter(w => w.date === today && canShareWorkout(w, today)))[0] : null;
   return `${reportAnnouncements()}
@@ -275,7 +276,7 @@ function dashboard(stats) {
       </div>${calendar()}</article>
       ${rhythm ? `<article class="journal-rhythm${rhythm.warm ? ' journal-rhythm--warm' : ''}"><div class="journal-rhythm-copy"><div class="journal-rhythm-heading"><span class="journal-label">Регулярность</span>${icon('wave')}</div><p class="journal-rhythm-tag">${rhythm.tag}</p><h2>${todayWorkout ? `<button type="button" class="journal-rhythm-link" data-action="detail" data-id="${esc(todayWorkout.id)}" aria-label="Открыть последнюю сегодняшнюю тренировку"><span>${rhythm.title}</span>${icon('arrow')}</button>` : rhythm.title}</h2><p class="journal-rhythm-text">${rhythm.text}</p>${todayWorkout ? shareWorkoutButton(todayWorkout.id) : ''}</div><img class="journal-rhythm-art" src="/src/${rhythm.image}" width="1806" height="871" alt="" aria-hidden="true"></article>` : ''}
     </section>
-    <section class="journal-recent" aria-labelledby="recent-heading"><div class="journal-section-heading"><h2 id="recent-heading">Последние тренировки</h2><a class="text-link" href="#diary">Весь дневник ${icon('arrow')}</a></div>${workouts.length ? `<div class="recent-list">${sortedWorkouts(workouts).slice(0, 3).map(w => workoutRow(w, true)).join('')}</div>` : emptyState('Здесь начинается ваша история', 'Запишите посещение бассейна — даже если не считали метры и минуты.', 'add', 'Записать первый заплыв')}</section>
+    <section class="journal-recent" aria-labelledby="recent-heading"><div class="journal-section-heading"><h2 id="recent-heading">Последние тренировки</h2><a class="text-link" href="#diary">Весь дневник ${icon('arrow')}</a></div>${recent.length ? `<div class="recent-list">${recent.map(w => workoutRow(w, true)).join('')}</div>` : emptyState('Здесь начинается ваша история', 'Запишите посещение бассейна — даже если не считали метры и минуты.', 'add', 'Записать первый заплыв')}</section>
     ${!workouts.length && !demo ? `<div class="demo-invite"><span>Хотите посмотреть, как оживает дневник?</span><button class="text-link" data-action="demo-on">Открыть пример ${icon('arrow')}</button></div>` : ''}`;
 }
 function calendar() {
@@ -304,7 +305,7 @@ function calendar() {
 }
 function workoutRow(w, compact = false) {
   const isTimed = exercisesOf(w).some(exercise => exercise.results.length);
-  const best = isTimed && personalBests(workouts).some(item => item.id === w.id);
+  const best = isTimed && personalBests(workouts, today).some(item => item.id === w.id);
   const duration = totalDuration(w);
   const distance = totalDistance(w);
   const title = esc(w.title || (w.style ? STYLES[w.style] : 'Тренировка'));
@@ -339,7 +340,7 @@ function barChart(series, metric, label, unit, daily = false) {
 }
 function statistics() {
   const { selected, stats, chartSeries, records, favorites } = statisticsData(workouts, statsPeriod, today);
-  recordPreview ??= createRecordPreview(personalBests(workouts.filter(workout => workout.date <= today)));
+  recordPreview ??= createRecordPreview(personalBests(workouts, today));
   const previewRecords = recordPreview(records);
   if (!records.some(w => recordKey(w) === selectedPace)) selectedPace = records[0] ? recordKey(records[0]) : '';
   const daily = statsPeriod === 'week';
@@ -613,7 +614,7 @@ function showForm(existing = null, initialDate = today, seed = null) {
   });
 }
 function exerciseList(w, comparisons = false) {
-  const records = personalBests(workouts);
+  const records = personalBests(workouts, today);
   const swims = comparisons ? timedResults([w]) : [];
   return w.blocks.map(b => `<section class="program-block compact-program"><h3>${esc(b.title)} · ${b.rounds} ${plural(b.rounds, 'проход', 'прохода', 'проходов')} · ${blockDistance(b)} м</h3><div class="diary-exercises">${b.exercises.map(e => {
     const overview = resultOverview(resultDraft(e), b.rounds, e.repeats ?? 1);
@@ -624,7 +625,7 @@ function exerciseList(w, comparisons = false) {
     const countLabel = slots === 1 ? '' : `${overview.count} из ${slots} ${e.resultMode === 'rounds' && e.repeats > 1 ? 'лучших по проходам' : 'результатов'}`;
     const history = comparisons ? e.results.map(r => {
       const swim = swims.find(s => s.resultId === r.id);
-      const previous = swim ? previousResult(workouts, swim) : null;
+      const previous = swim ? previousResult(workouts, swim, today) : null;
       const delta = previous ? r.timeCs - previous.timeCs : null;
       return `<li>${r.round === null ? '' : `Проход ${r.round} · `}${r.repeat == null ? '' : `Повтор ${r.repeat} · `}${formatCentiseconds(r.timeCs)}${previous ? `<p>${delta < 0 ? 'Быстрее' : delta > 0 ? 'Дольше' : 'Без изменения'}${delta ? ' на ' + formatCentiseconds(Math.abs(delta)) : ''}. Предыдущий: ${formatCentiseconds(previous.timeCs)}.</p>` : ''}</li>`;
     }).join('') : '';

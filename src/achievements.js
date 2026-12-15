@@ -12,7 +12,7 @@ const STANDARD_DISCIPLINES = [
 ];
 
 export function achievementsData(workouts, today = dateKey()) {
-  const records = personalBests(statisticsWorkouts(workouts, 'all', today));
+  const records = personalBests(workouts, today);
   const byKey = new Map(records.map(record => [recordKey(record), record]));
   const standardKeys = new Set();
   const standard = STANDARD_DISCIPLINES.map(([distance, styles]) => ({
@@ -34,8 +34,8 @@ export function savedRecordNotices(before, after, savedId, today = dateKey()) {
   const oldExercises = new Map((original?.blocks ?? []).flatMap(block => block.exercises.map(exercise => [exercise.id, exercise])));
   const oldResultIds = new Set([...oldExercises.values()].flatMap(exercise => exercise.results.map(result => result.id)));
   const exercises = new Map(saved.blocks.flatMap(block => block.exercises.map(exercise => [exercise.id, exercise])));
-  const previous = new Map(personalBests(statisticsWorkouts(before, 'all', today)).map(result => [recordKey(result), result]));
-  return personalBests(statisticsWorkouts(after, 'all', today)).flatMap(best => {
+  const previous = new Map(personalBests(before, today).map(result => [recordKey(result), result]));
+  return personalBests(after, today).flatMap(best => {
     if (best.id !== savedId || oldResultIds.has(best.resultId)) return [];
     const key = recordKey(best);
     const oldExercise = oldExercises.get(best.exerciseId);

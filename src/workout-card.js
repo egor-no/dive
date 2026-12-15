@@ -39,9 +39,9 @@ export function workoutCardData(workouts, id, today = dateKey()) {
   const workout = workouts.find(item => item.id === id);
   if (!canShareWorkout(workout, today)) throw new Error('Сохранённая тренировка за эту дату недоступна.');
   const exercises = exercisesOf(workout);
-  const previous = new Map(personalBests(workouts.filter(item => chronological(item, workout) < 0))
+  const previous = new Map(personalBests(workouts.filter(item => chronological(item, workout) < 0), today)
     .map(result => [recordKey(result), result]));
-  const bests = personalBests([workout]);
+  const bests = personalBests([workout], today);
   const records = bests.flatMap(result => {
     const prior = previous.get(recordKey(result));
     return prior && result.timeCs >= prior.timeCs ? [] : [{ ...result,
