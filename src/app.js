@@ -256,6 +256,7 @@ function dashboard(stats) {
   const rhythm = regularityText(stats);
   const distance = formatTotalDistance(stats.monthDistance);
   const recent = sortedWorkouts(workouts.filter(w => w.date <= today)).slice(0, 3);
+  const markers = recordMarkers(recent);
   const todayWorkout = !demo && stats.lastDate === today
     ? sortedWorkouts(workouts.filter(w => w.date === today && canShareWorkout(w, today)))[0] : null;
   return `${reportAnnouncements()}
@@ -277,7 +278,7 @@ function dashboard(stats) {
       </div>${calendar()}</article>
       ${rhythm ? `<article class="journal-rhythm${rhythm.warm ? ' journal-rhythm--warm' : ''}"><div class="journal-rhythm-copy"><div class="journal-rhythm-heading"><span class="journal-label">Регулярность</span>${icon('wave')}</div><p class="journal-rhythm-tag">${rhythm.tag}</p><h2>${todayWorkout ? `<button type="button" class="journal-rhythm-link" data-action="detail" data-id="${esc(todayWorkout.id)}" aria-label="Открыть последнюю сегодняшнюю тренировку"><span>${rhythm.title}</span>${icon('arrow')}</button>` : rhythm.title}</h2><p class="journal-rhythm-text">${rhythm.text}</p>${todayWorkout ? shareWorkoutButton(todayWorkout.id) : ''}</div><img class="journal-rhythm-art" src="/src/${rhythm.image}" width="1806" height="871" alt="" aria-hidden="true"></article>` : ''}
     </section>
-    <section class="journal-recent" aria-labelledby="recent-heading"><div class="journal-section-heading"><h2 id="recent-heading">Последние тренировки</h2><a class="text-link" href="#diary">Весь дневник ${icon('arrow')}</a></div>${recent.length ? `<div class="recent-list">${recent.map(w => workoutRow(w, true)).join('')}</div>` : emptyState('Здесь начинается ваша история', 'Запишите посещение бассейна — даже если не считали метры и минуты.', 'add', 'Записать первый заплыв')}</section>
+    <section class="journal-recent" aria-labelledby="recent-heading"><div class="journal-section-heading"><h2 id="recent-heading">Последние тренировки</h2><a class="text-link" href="#diary">Весь дневник ${icon('arrow')}</a></div>${recent.length ? `<div class="recent-list">${recent.map(w => workoutRow(w, markers, true)).join('')}</div>` : emptyState('Здесь начинается ваша история', 'Запишите посещение бассейна — даже если не считали метры и минуты.', 'add', 'Записать первый заплыв')}</section>
     ${!workouts.length && !demo ? `<div class="demo-invite"><span>Хотите посмотреть, как оживает дневник?</span><button class="text-link" data-action="demo-on">Открыть пример ${icon('arrow')}</button></div>` : ''}`;
 }
 function calendar() {
@@ -304,9 +305,20 @@ function calendar() {
       return `<button class="day ${count ? `has-workout distance-band-${band}` : ''} ${key === today ? 'today' : ''} ${key > today ? 'future' : ''}" data-action="day" data-date="${key}" ${key === today ? 'aria-current="date"' : ''} ${tooltip ? `title="${tooltip}"` : ''} aria-label="${dateLabel(key, { day: 'numeric', month: 'long', year: 'numeric' })}, ${count} ${plural(count, 'тренировка', 'тренировки', 'тренировок')}${tooltip ? ', ' + tooltip : ''}"><span>${i + 1}</span>${count ? `<span class="day-dots">${Array.from({ length: Math.min(count, 3) }, () => '<i></i>').join('')}</span>` : ''}</button>`;
     }).join('')}</div><div class="calendar-footer"><span>${visits.size} ${plural(visits.size, 'день', 'дня', 'дней')} в воде в этом месяце</span><span>Ваше время для себя</span></div>`;
 }
-function workoutRow(w, compact = false) {
-  const isTimed = exercisesOf(w).some(exercise => exercise.results.length);
-  const best = isTimed && personalBests(workouts, today).some(item => item.id === w.id);
+const hasTimedResults = w => exercisesOf(w).some(exercise => exercise.results.length);
+function recordMarkers(entries) {
+  const markers = new Map();
+  if (!entries.some(hasTimedResults)) return markers;
+  // Filters affect visible rows only. Records always come from the full diary.
+  for (const { id, exerciseId } of personalBests(workouts, today)) {
+    if (!markers.has(id)) markers.set(id, new Set());
+    markers.get(id).add(exerciseId);
+  }
+  return markers;
+}
+function workoutRow(w, markers, compact = false) {
+  const isTimed = compact && hasTimedResults(w);
+  const best = markers.has(w.id);
   const duration = totalDuration(w);
   const distance = totalDistance(w);
   const title = esc(w.title || (w.style ? STYLES[w.style] : 'Тренировка'));
@@ -317,7 +329,7 @@ function workoutRow(w, compact = false) {
     ${compact ? `<span class="workout-symbol ${isTimed ? 'timed' : ''}">${icon(isTimed ? 'clock' : 'wave')}</span>` : `<time class="entry-date" datetime="${esc(w.date)}" aria-label="${dateLabel(w.date, { day: 'numeric', month: 'long', year: 'numeric' })}"><span class="entry-day">${w.date.slice(8)}</span><span class="entry-date-caption"><span>${dateLabel(w.date, { month: 'short' }).replace('.', '')}</span><span>${dateLabel(w.date, { weekday: 'short' })}</span></span></time>`}
     <span class="workout-description"><span class="workout-title">${compact ? title : `<button type="button" class="workout-title-button" data-action="detail" data-id="${esc(w.id)}">${title}</button>`}${compact ? record : record || share ? `<span class="workout-title-icons">${record}${share}</span>` : ''}</span><span class="workout-subtitle">${compact ? `${dateLabel(w.date)} · ` : ''}${exercisesOf(w).length} ${plural(exercisesOf(w).length, 'задание', 'задания', 'заданий')}</span>${!compact && w.comment ? `<span class="workout-comment">${esc(w.comment)}</span>` : ''}</span>
     <span class="workout-numbers${!compact && distance === null ? ' unknown-distance' : ''}"><strong>${!compact && distance !== null ? `${number(distance)} <small>м</small>` : distanceLabel(distance)}</strong><span>${duration !== null ? `${formatCentiseconds(w.durationCs)} мин:сек` : 'В своём ритме'}</span></span>${icon('right', 'row-arrow')}</${rowTag}>`;
-  return compact ? row : `<div class="diary-entry"><div class="diary-entry-header">${row}</div>${exercisesOf(w).length ? `<details class="exercise-disclosure"><summary>Задания (${exercisesOf(w).length})</summary>${exerciseList(w)}</details>` : ''}</div>`;
+  return compact ? row : `<div class="diary-entry"><div class="diary-entry-header">${row}</div>${exercisesOf(w).length ? `<details class="exercise-disclosure"><summary>Задания (${exercisesOf(w).length})</summary>${exerciseList(w, markers)}</details>` : ''}</div>`;
 }
 function diary() {
   const months = [...new Set(workouts.map(w => w.date.slice(0, 7)))].sort().reverse();
@@ -325,11 +337,12 @@ function diary() {
 
     (!filterMonth || w.date.startsWith(filterMonth)) &&
     (!filterSearch || `${w.title} ${w.comment} ${STYLES[w.style] || ''} ${totalDistance(w) || ''} ${exercisesOf(w).map(e => `${e.description} ${e.technique} ${STYLES[e.style]} ${e.distance}`).join(' ')}`.toLocaleLowerCase('ru').includes(filterSearch.toLocaleLowerCase('ru')))));
+  const markers = recordMarkers(items);
   const groups = new Map();
   items.forEach(w => { const key = w.date.slice(0, 7); if (!groups.has(key)) groups.set(key, []); groups.get(key).push(w); });
   return `<div class="diary-toolbar"><div class="diary-inputs"><label class="search-box">${icon('search')}<input id="diary-search" type="search" placeholder="Найти в дневнике" aria-label="Поиск по комментариям, стилю и дистанции" maxlength="200" value="${esc(filterSearch)}"></label><select id="diary-month" aria-label="Месяц тренировок"><option value="">Все месяцы</option>${months.map(key => `<option value="${key}" ${filterMonth === key ? 'selected' : ''}>${monthLabel(key)}</option>`).join('')}</select></div><button type="button" class="button secondary small diary-library-button" data-action="library">${icon('book')}Библиотека</button></div>
     <div class="diary-count">${items.length} ${plural(items.length, 'запись', 'записи', 'записей')} <span>Всё начинается с одного заплыва</span></div>
-    ${items.length ? [...groups].map(([key, entries]) => `<section class="diary-group"><div class="section-intro"><h2>${monthLabel(key)}</h2><span class="muted">${number(entries.reduce((sum, w) => sum + (totalDistance(w) || 0), 0))} м</span></div><div class="panel diary-list">${entries.map(w => workoutRow(w)).join('')}</div></section>`).join('') : `<section class="panel">${emptyState(workouts.length ? 'Таких записей пока нет' : 'Ваша история начинается здесь', workouts.length ? 'Попробуйте другой месяц или поисковый запрос.' : 'Добавляйте тренировки с результатами или просто отмечайте дни, проведённые в бассейне.', workouts.length ? 'reset-filters' : 'add', workouts.length ? 'Сбросить фильтры' : 'Добавить тренировку', 'book')}</section>`}`;
+    ${items.length ? [...groups].map(([key, entries]) => `<section class="diary-group"><div class="section-intro"><h2>${monthLabel(key)}</h2><span class="muted">${number(entries.reduce((sum, w) => sum + (totalDistance(w) || 0), 0))} м</span></div><div class="panel diary-list">${entries.map(w => workoutRow(w, markers)).join('')}</div></section>`).join('') : `<section class="panel">${emptyState(workouts.length ? 'Таких записей пока нет' : 'Ваша история начинается здесь', workouts.length ? 'Попробуйте другой месяц или поисковый запрос.' : 'Добавляйте тренировки с результатами или просто отмечайте дни, проведённые в бассейне.', workouts.length ? 'reset-filters' : 'add', workouts.length ? 'Сбросить фильтры' : 'Добавить тренировку', 'book')}</section>`}`;
 }
 function barChart(series, metric, label, unit, daily = false) {
   const max = Math.max(...series.map(item => item[metric]), 1);
@@ -615,13 +628,13 @@ function showForm(existing = null, initialDate = today, seed = null) {
     },
   });
 }
-function exerciseList(w, comparisons = false) {
-  const records = personalBests(workouts, today);
+function exerciseList(w, markers, comparisons = false) {
+  const records = markers.get(w.id);
   const swims = comparisons ? timedResults([w]) : [];
   return w.blocks.map(b => `<section class="program-block compact-program"><h3>${esc(b.title)} · ${b.rounds} ${plural(b.rounds, 'проход', 'прохода', 'проходов')} · ${blockDistance(b)} м</h3><div class="diary-exercises">${b.exercises.map(e => {
     const overview = resultOverview(resultDraft(e), b.rounds, e.repeats ?? 1);
     const repetitions = comparisons ? null : repetitionSummary(e);
-    const best = records.some(r => r.id === w.id && r.exerciseId === e.id);
+    const best = records?.has(e.id);
     const timeLabel = overview.best === null ? '' : formatCentiseconds(overview.best);
     const slots = resultSlotCount(e.resultMode, b.rounds, e.repeats ?? 1);
     const countLabel = slots === 1 ? '' : `${overview.count} из ${slots} ${e.resultMode === 'rounds' && e.repeats > 1 ? 'лучших по проходам' : 'результатов'}`;
@@ -672,7 +685,7 @@ function showDetail(id) {
   openModal(esc(w.title || 'Тренировка'), `
     <p class="modal-subtitle">${dateLabel(w.date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })} · ${exercisesOf(w).length} ${plural(exercisesOf(w).length, 'задание', 'задания', 'заданий')}</p>
     <div class="detail-grid"><div><span>Общая дистанция</span><strong>${distanceLabel(totalDistance(w))}</strong></div><div><span>Общая продолжительность</span><strong>${formatCentiseconds(w.durationCs)} <small>${duration === null ? '' : 'мин:сек'}</small></strong></div>${w.style ? `<div><span>Стиль исходной записи</span><strong>${STYLES[w.style]}</strong></div>` : ''}</div>
-    ${exercisesOf(w).length ? exerciseList(w, true) : '<p class="records-empty">Тренировка без отдельных заданий.</p>'}
+    ${exercisesOf(w).length ? exerciseList(w, recordMarkers([w]), true) : '<p class="records-empty">Тренировка без отдельных заданий.</p>'}
     <div class="detail-comment"><span class="eyebrow">ОБЩИЙ КОММЕНТАРИЙ И САМОЧУВСТВИЕ</span><p>${w.comment ? esc(w.comment) : 'Комментария нет.'}</p></div>
     <button class="text-link" data-action="copy-template" data-id="${esc(w.id)}">${icon('plus')}Создать на основе этой тренировки</button>
     <div class="modal-actions between"><button class="button danger-quiet" data-action="delete" data-id="${esc(w.id)}">${icon('trash')}Удалить</button><button class="button secondary" data-action="edit" data-id="${esc(w.id)}">${icon('edit')}Редактировать</button></div>`);
@@ -683,7 +696,8 @@ function showDetail(id) {
 
 function showDay(date) {
   const entries = sortedWorkouts(workouts.filter(w => w.date === date));
-  openModal(dateLabel(date, { day: 'numeric', month: 'long', year: 'numeric' }), `<p class="modal-subtitle">${entries.length ? `${entries.length} ${plural(entries.length, 'тренировка', 'тренировки', 'тренировок')} в этот день` : 'В этот день записей нет'}</p>${entries.map(w => workoutRow(w, true)).join('')}${!entries.length ? `<div class="day-empty">${icon('wave')}<p>${date > today ? 'В этот день пока нет тренировок.' : 'Возможно, здесь будет ещё один хороший день в воде.'}</p></div>` : ''}<div class="modal-actions"><button class="button primary" data-action="add-date" data-date="${date}">${icon('plus')}Добавить тренировку</button></div>`);
+  const markers = recordMarkers(entries);
+  openModal(dateLabel(date, { day: 'numeric', month: 'long', year: 'numeric' }), `<p class="modal-subtitle">${entries.length ? `${entries.length} ${plural(entries.length, 'тренировка', 'тренировки', 'тренировок')} в этот день` : 'В этот день записей нет'}</p>${entries.map(w => workoutRow(w, markers, true)).join('')}${!entries.length ? `<div class="day-empty">${icon('wave')}<p>${date > today ? 'В этот день пока нет тренировок.' : 'Возможно, здесь будет ещё один хороший день в воде.'}</p></div>` : ''}<div class="modal-actions"><button class="button primary" data-action="add-date" data-date="${date}">${icon('plus')}Добавить тренировку</button></div>`);
 }
 function confirmDelete(w) {
   const id = w.id;

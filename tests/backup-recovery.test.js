@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { Session } from 'node:inspector/promises';
 import { backupJSON, validateWorkout } from '../src/domain.js';
 import { checkBackupSize, MAX_BACKUP_MIB, readWorkouts, STORAGE_KEY } from '../src/storage.js';
 
@@ -85,6 +86,64 @@ async function openSettings(t, initial, { webLocks = true } = {}) {
     },
   };
 }
+
+test('diary calculates personal bests once per render and refreshes badges after filtering, storage changes and import', async t => {
+  const entries = Array.from({ length: 10 }, (_, i) => validateWorkout({
+    ...workout, id: 'swim-' + i, date: i < 5 ? '2020-01-01' : '2020-02-01',
+    blocks: [{ id: 'b', title: 'Серия', rounds: 1, exercises: [{
+      id: 'e', distance: 50, style: 'freestyle', technique: '', description: '', resultMode: 'best',
+      results: [{ id: 'r', round: null, repeat: null, timeCs: 5000 - i }],
+    }] }],
+  }));
+  // Count calls to the real ES module function. Each snapshot resets the counters.
+  const session = new Session();
+  session.connect();
+  t.after(() => session.disconnect());
+  await session.post('Profiler.enable');
+  await session.post('Profiler.startPreciseCoverage', { callCount: true });
+  const ui = await openSettings(t, backupJSON(entries));
+  async function checkRender(rowCount, winner) {
+    const { result } = await session.post('Profiler.takePreciseCoverage');
+    const domainURL = new URL('../src/domain.js', import.meta.url).href;
+    const domain = result.find(script => script.url === domainURL);
+    const calls = domain?.functions.find(fn => fn.functionName === 'personalBests')?.ranges[0].count;
+    assert.equal(calls, 1);
+    checkBadges(rowCount, winner);
+  }
+  function checkBadges(rowCount, winner) {
+    const rows = ui.select('#app').innerHTML.split('class="diary-entry"').slice(1);
+    assert.equal(rows.length, rowCount);
+    for (const row of rows) {
+      const id = row.match(/data-action="detail" data-id="([^"]+)"/)[1];
+      assert.equal((row.match(/record-marker/g) ?? []).length, id === winner ? 2 : 0, id);
+    }
+    if (winner) assert.ok(rows.some(row => row.includes(`data-id="${winner}"`)));
+  }
+  await checkRender(10, 'swim-9');
+  document.listeners.change({ target: { id: 'diary-month', value: '2020-01' } });
+  await checkRender(5, null); // The actual record is outside the filter.
+  const edited = structuredClone(entries);
+  edited[0].blocks[0].exercises[0].results[0].timeCs = 4000;
+  ui.changeStorage(backupJSON(edited));
+  await checkRender(5, 'swim-0');
+  await ui.preview(new Blob([backupJSON(entries)]));
+  await ui.confirm();
+  await checkRender(10, 'swim-9');
+
+  // Explicit saves also compare records for notifications, independently of rendering.
+  await session.post('Profiler.stopPreciseCoverage');
+  ui.click('quick-results', 'swim-9', 'e');
+  ui.select('.inline-results').listeners.input({ target: { name: 'result-time', value: '51.00' } });
+  await ui.select('#quick-results-form').listeners.submit({ preventDefault() {} });
+  checkBadges(10, 'swim-8');
+  ui.click('detail', 'swim-8');
+  assert.equal(ui.html().match(/record-marker/g)?.length, 1);
+  ui.select('[data-action="delete"]').listeners.click();
+  await ui.select('#confirm-delete').listeners.click();
+  checkBadges(9, 'swim-7');
+  ui.changeStorage(backupJSON([...readWorkouts(ui.storage), entries[8]]));
+  checkBadges(10, 'swim-8');
+});
 
 test('create, edit and delete through the app preserve a concurrent addition on disk', async t => {
   const ui = await openSettings(t, null);
