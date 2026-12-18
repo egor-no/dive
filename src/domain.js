@@ -318,12 +318,15 @@ function collectRecords(orderedResults, onRecord) {
     const change = recordChange(result, records.get(key));
     if (!change) continue;
     records.set(key, result);
-    onRecord?.(result, change);
+    onRecord?.(result, change, key);
   }
   return records;
 }
+export function collectWorkoutRecords(workouts, today, onRecord) {
+  return collectRecords(timedResults(workouts.filter(w => w.date <= today)).sort(swimOrder), onRecord);
+}
 export function personalBests(workouts, today = dateKey()) {
-  const records = collectRecords(timedResults(workouts.filter(w => w.date <= today)).sort(swimOrder));
+  const records = collectWorkoutRecords(workouts, today);
   return [...records.values()].sort((a, b) => a.distance - b.distance || a.style.localeCompare(b.style));
 }
 export function recordEvents(workouts, key, today = dateKey()) {

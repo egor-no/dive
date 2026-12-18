@@ -38,38 +38,50 @@ export function statisticsData(workouts, period = 'all', today = dateKey()) {
     chartSeries, records: personalBests(selected, today), favorites: favoriteDistances(selected) };
 }
 
-export function favoriteDistances(selected) {
+export function favoriteTotals() {
   const groups = new Map();
-  for (const workout of selected) {
-    for (const block of workout.blocks) {
-      for (const exercise of block.exercises) {
-        const key = recordKey(exercise);
-        if (!groups.has(key)) groups.set(key, { key, distance: exercise.distance, style: exercise.style,
-          technique: techniqueKey(exercise.technique || ''), count: 0, totalDistance: 0 });
-        const group = groups.get(key);
-        group.count += block.rounds * (exercise.repeats ?? 1);
-        // Use the same distance rule as workout totals, regardless of recorded times.
-        group.totalDistance += blockDistance({ rounds: block.rounds, exercises: [exercise] });
-      }
-    }
-  }
   const name = item => `${STYLES[item.style]}${item.technique ? ' · ' + item.technique : ''}`;
-  return [...groups.values()].sort((a, b) => b.count - a.count || b.totalDistance - a.totalDistance
-    || name(a).localeCompare(name(b), 'ru-RU')).slice(0, 3);
+  return {
+    add(exercise, count, meters) {
+      const key = recordKey(exercise);
+      if (!groups.has(key)) groups.set(key, { key, distance: exercise.distance, style: exercise.style,
+        technique: techniqueKey(exercise.technique || ''), count: 0, totalDistance: 0 });
+      const group = groups.get(key);
+      group.count += count;
+      group.totalDistance += meters;
+    },
+    top: () => [...groups.values()].sort((a, b) => b.count - a.count || b.totalDistance - a.totalDistance
+      || name(a).localeCompare(name(b), 'ru-RU')).slice(0, 3),
+  };
+}
+
+export function favoriteDistances(selected) {
+  const favorites = favoriteTotals();
+  for (const workout of selected) for (const block of workout.blocks) for (const exercise of block.exercises) {
+    favorites.add(exercise, block.rounds * (exercise.repeats ?? 1), blockDistance({ rounds: block.rounds, exercises: [exercise] }));
+  }
+  return favorites.top();
+}
+
+export function styleTotals() {
+  const styles = new Map();
+  return {
+    add(style, distance) {
+      if (distance > 0) styles.set(style, (styles.get(style) || 0) + distance);
+    },
+    list: () => [...styles].map(([style, distance]) => ({ style, distance })),
+  };
 }
 
 export function styleDistances(workouts) {
-  const styles = new Map();
-  const addStyle = (style, distance) => {
-    if (distance > 0) styles.set(style, (styles.get(style) || 0) + distance);
-  };
+  const styles = styleTotals();
   for (const workout of workouts) {
     for (const block of workout.blocks) for (const exercise of block.exercises) {
-      addStyle(exercise.style, blockDistance({ rounds: block.rounds, exercises: [exercise] }));
+      styles.add(exercise.style, blockDistance({ rounds: block.rounds, exercises: [exercise] }));
     }
-    if (!workout.blocks.length) addStyle(workout.style || 'unknown', workout.distance);
+    if (!workout.blocks.length) styles.add(workout.style || 'unknown', workout.distance);
   }
-  return [...styles].map(([style, distance]) => ({ style, distance }));
+  return styles.list();
 }
 
 export function dailyPaceSeries(workouts, key) {

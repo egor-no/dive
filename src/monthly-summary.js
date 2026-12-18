@@ -1,6 +1,5 @@
-import { dateKey, validDate, monthKey, totalDistance, blockDistance, sortedWorkouts } from './domain.js';
-import { favoriteDistances, styleDistances } from './statistics.js';
-import { periodRecords } from './achievements.js';
+import { dateKey, validDate, monthKey } from './domain.js';
+import { reportSummary } from './report-summary.js';
 
 export function monthLastDay(month) {
   if (!validDate(`${month}-01`)) throw new Error('Выберите корректный месяц и год.');
@@ -30,45 +29,22 @@ export function summaryAnnouncementMonth(workouts, today = dateKey()) {
   return workouts.some(workout => workout.date.slice(0, 7) === previousMonth) ? previousMonth : null;
 }
 
-export function monthlySummary(workouts, month, today = dateKey()) {
+function monthData(workouts, month, today, details) {
   assertSummaryMonthAvailable(month, today);
-  const end = monthLastDay(month);
-  const history = workouts.filter(workout => workout.date <= end);
-  const selected = history.filter(workout => workout.date.slice(0, 7) === month);
-  const distanceOf = entries => entries.reduce((sum, workout) => sum + (totalDistance(workout) ?? 0), 0);
-  const distance = distanceOf(selected);
-  const previousMonth = monthKey(-1, `${month}-01`);
-  const previous = history.filter(workout => workout.date.slice(0, 7) === previousMonth);
-  const previousDistance = distanceOf(previous);
-  const { records, newRecords } = periodRecords(history, `${month}-01`, end);
-  return {
-    month, trainingCount: selected.length, distance,
-    averageDistance: selected.length ? distance / selected.length : 0,
-    newRecords, records, previousMonth, previousDistance,
-    favorite: favoriteDistances(selected)[0] ?? null,
-    distanceChangePercent: previousDistance > 0 ? (distance - previousDistance) / previousDistance * 100 : null,
+  const start = `${month}-01`;
+  const previousMonth = monthKey(-1, start);
+  const { summary, previousDistance } = reportSummary(workouts, {
+    start, end: monthLastDay(month), previousStart: `${previousMonth}-01`, details,
+  });
+  return { month, ...summary, previousMonth, previousDistance,
+    distanceChangePercent: previousDistance > 0 ? (summary.distance - previousDistance) / previousDistance * 100 : null,
   };
 }
 
-// Additional report details shared by the page and PNG cards.
+export function monthlySummary(workouts, month, today = dateKey()) {
+  return monthData(workouts, month, today, false);
+}
+
 export function monthlyReport(workouts, month, today = dateKey()) {
-  const data = monthlySummary(workouts, month, today);
-  const selected = workouts.filter(workout => workout.date.slice(0, 7) === month);
-  const previous = workouts.some(workout => workout.date.slice(0, 7) === data.previousMonth)
-    ? monthlySummary(workouts, data.previousMonth, today) : null;
-  let executionCount = 0, executionDistance = 0;
-  for (const workout of selected) for (const block of workout.blocks) {
-    executionDistance += blockDistance(block);
-    executionCount += block.rounds * block.exercises.reduce((sum, exercise) => sum + (exercise.repeats ?? 1), 0);
-  }
-  const longestWorkout = sortedWorkouts(selected).reduce((longest, workout) => {
-    const distance = totalDistance(workout);
-    return distance > (longest?.distance ?? 0) ? { id: workout.id, date: workout.date, distance } : longest;
-  }, null);
-  return { ...data,
-    changes: previous ? { distance: data.distance - previous.distance, trainingCount: data.trainingCount - previous.trainingCount,
-      averageDistance: data.averageDistance - previous.averageDistance, newRecords: data.newRecords - previous.newRecords } : null,
-    averageSegment: executionCount ? Math.round(executionDistance / executionCount) : null,
-    longestWorkout, styles: styleDistances(selected),
-  };
+  return monthData(workouts, month, today, true);
 }

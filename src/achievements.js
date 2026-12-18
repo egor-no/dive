@@ -1,4 +1,4 @@
-import { dateKey, personalBests, recordKey, recordChange, recordEvents, timedResults, regularity, totalDistance } from './domain.js';
+import { dateKey, personalBests, recordKey, recordChange, recordEvents, collectWorkoutRecords, pace, regularity, totalDistance } from './domain.js';
 import { statisticsWorkouts, dailyPaceSeries } from './statistics.js';
 
 // All 18 distance/style combinations explicitly listed for the 25 m pool.
@@ -89,22 +89,36 @@ export function achievementHistory(workouts, key, today = dateKey()) {
     daily: dailyPaceSeries(selected, key) };
 }
 
-export function periodRecords(history, start, end, previousStart = start) {
-  const keys = new Set(timedResults(history.filter(w => w.date >= previousStart && w.date <= end)).map(recordKey));
-  const records = [];
-  let newRecords = 0, previousRecords = 0;
-  for (const key of keys) {
-    // Establish the baseline from the entire history before selecting events in the period.
-    const events = recordEvents(history, key, end);
-    const current = events.filter(event => event.result.date >= start);
-    previousRecords += events.filter(({ result }) => result.date >= previousStart && result.date < start).length;
-    if (!current.length) continue;
-    newRecords += current.length;
-    const previousBestCs = current[0].previousTimeCs;
-    const best = current.at(-1).result;
-    records.push({ ...best, previousBestCs, eventCount: current.length,
-      improvementCs: previousBestCs === null ? null : previousBestCs - best.timeCs });
+export function periodRecords(history, start, end, previousStart = start, orderStart = previousStart) {
+  // Preserve the original display order of techniques with equal distance and style.
+  const rows = new Map();
+  let hasResults = false;
+  for (const workout of history) {
+    if (workout.date < previousStart || workout.date > end) continue;
+    for (const block of workout.blocks) for (const exercise of block.exercises) {
+      if (!exercise.results.length) continue;
+      hasResults = true;
+      if (workout.date >= orderStart) rows.set(recordKey(exercise), null);
+    }
   }
+  if (!hasResults) return { records: [], newRecords: 0, previousRecords: 0 };
+  let newRecords = 0, previousRecords = 0;
+  // Older results establish the baseline. Count both periods in the same chronological pass.
+  collectWorkoutRecords(history, end, (result, change, key) => {
+    if (result.date < start) {
+      if (result.date >= previousStart) previousRecords++;
+      return;
+    }
+    newRecords++;
+    const row = rows.get(key) ?? { previousBestCs: change.previousTimeCs, eventCount: 0 };
+    row.eventCount++;
+    row.best = result;
+    rows.set(key, row);
+  });
+  const records = [...rows.values()].filter(Boolean).map(({ best, previousBestCs, eventCount }) => ({
+    ...best, pace: pace(best), previousBestCs, eventCount,
+    improvementCs: previousBestCs === null ? null : previousBestCs - best.timeCs,
+  }));
   records.sort((a, b) => a.distance - b.distance || a.style.localeCompare(b.style));
   return { records, newRecords, previousRecords };
 }

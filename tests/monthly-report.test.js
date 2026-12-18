@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { monthKey } from '../src/domain.js';
 import { favoriteDistances, styleDistances } from '../src/statistics.js';
 import { latestSummaryMonth, monthlySummary, monthlyReport } from '../src/monthly-summary.js';
+import { yearlyReport } from '../src/yearly-summary.js';
 import { monthSummaryPage, resetSummaryMonth } from '../src/monthly-page.js';
 import { STYLE_COLORS, workoutCardData } from '../src/workout-card.js';
 
@@ -42,6 +43,62 @@ test('record comparison counts chronological events in both months using all ear
   assert.equal(data.changes.averageDistance, 200);
   const summary = monthlySummary(entries, '2026-10', '2026-11-15');
   for (const key of Object.keys(summary)) assert.deepEqual(data[key], summary[key]);
+});
+
+test('month and year read each historical time once across disciplines and compare both periods', () => {
+  const today = '2026-01-31';
+  const timed = (technique, timeCs, style = 'freestyle') => exercise({ technique, style,
+    results: [{ id: `r-${++serial}`, round: null, repeat: null, timeCs }] });
+  const old = workout('2023-08-03', [timedBlock([8001])]);
+  const previous = workout('2025-12-31', [timedBlock([8100, 8001]),
+    block([timed('В ластах', 4101), timed('', 4500, 'backstroke')])]);
+  const current = workout(today, [block([timed('С доской', 5000), timed(' в  ЛАСТАХ ', 4100)]),
+    timedBlock([8001, 8000, 7999, 7999])]);
+  const future = workout('2026-02-01', [timedBlock([3000])]);
+  const entries = [future, previous, current, old];
+  const reads = new Map();
+  for (const entry of entries) for (const b of entry.blocks) for (const e of b.exercises) {
+    for (const result of e.results) {
+      const time = result.timeCs;
+      Object.defineProperty(result, 'timeCs', { get() {
+        reads.set(result.id, (reads.get(result.id) ?? 0) + 1);
+        return time;
+      } });
+    }
+  }
+  for (const annual of [false, true]) {
+    reads.clear();
+    const report = annual ? yearlyReport(entries, 2026, today) : monthlyReport(entries, '2026-01', today);
+    assert.equal(reads.size, 11);
+    assert.ok([...reads.values()].every(count => count === 1));
+    assert.ok(!reads.has(future.blocks[0].exercises[0].results[0].id));
+    assert.equal(report.newRecords, 4);
+    assert.equal(report.changes.newRecords, 2);
+    assert.deepEqual(report.records.map(r => r.technique), annual ? [' в  ЛАСТАХ ', 'С доской', ''] : ['С доской', ' в  ЛАСТАХ ', '']);
+    const best = report.records.find(r => r.distance === 100);
+    assert.deepEqual([best.previousBestCs, best.timeCs, best.improvementCs, best.eventCount, best.pace],
+      [8001, 7999, 2, 2, 79.99]);
+    assert.equal(report.records.find(r => r.technique === 'С доской').improvementCs, null);
+  }
+});
+
+test('reports reuse visit distances for totals, comparisons, longest workout and monthly bars', () => {
+  const today = '2026-01-31';
+  const entries = [workout('2025-12-05'), workout('2026-01-01'), workout('2026-01-02'), workout(today)];
+  const distances = [300, 500, 500, null];
+  const reads = distances.map(() => 0);
+  entries.forEach((entry, i) => Object.defineProperty(entry, 'distance', { get() { reads[i]++; return distances[i]; } }));
+  for (const annual of [false, true]) {
+    reads.fill(0);
+    const report = annual ? yearlyReport(entries, 2026, today) : monthlyReport(entries, '2026-01', today);
+    assert.deepEqual(reads, [1, 1, 1, 1]);
+    assert.equal(report.distance, 1000);
+    assert.equal(report.changes.distance, 700);
+    assert.equal(report.longestWorkout.id, entries[2].id);
+    assert.equal(report.averageSegment, null);
+    assert.deepEqual(report.styles, [{ style: 'unknown', distance: 1000 }]);
+    if (annual) assert.deepEqual(report.months[0], { key: '2026-01', count: 3, distance: 1000, future: false });
+  }
 });
 
 test('monthly details count every execution, merge techniques only for style totals, and use strict month boundaries', () => {
