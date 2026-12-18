@@ -150,13 +150,13 @@ function regularityText(stats) {
     text: stats.average === null
       ? 'Начало положено. После второго дня в бассейне мы рассчитаем ваш привычный интервал.'
       : `В среднем вы возвращаетесь в бассейн каждые ${number(stats.average)} дн. Продолжайте так, как комфортно вам.`,
-    tag: 'Без спешки и давления', image: 'rhythm-today.png', warm: false,
+    tag: 'Без спешки и давления', image: 'rhythm-today.webp', warm: false,
   };
   if (!stats.overdue) return null;
   return {
     title: 'Кажется, пора поплавать!',
     text: `Ваш привычный интервал — ${number(stats.average)} дн. Возможно, самое время запланировать встречу с водой.`,
-    tag: 'Вода подождёт вас', image: 'rhythm-due.png', warm: true,
+    tag: 'Вода подождёт вас', image: 'rhythm-due.webp', warm: true,
   };
 }
 function statCard(label, value, unit, caption, symbol, accent = false) {
