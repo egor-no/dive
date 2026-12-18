@@ -6,6 +6,7 @@ import { achievementsData, achievementHistory, savedRecordNotices } from '../src
 import { monthlyReport } from '../src/monthly-summary.js';
 import { yearlyReport } from '../src/yearly-summary.js';
 import { workoutCardData } from '../src/workout-card.js';
+import { diaryDisclosure } from './diary-disclosure.js';
 
 const swim = (id, date, timeCs) => validateWorkout({
   id, date, createdAt: date + 'T10:00:00Z', title: id, comment: '',
@@ -61,8 +62,15 @@ test('dashboard and diary keep future entries visible only in the calendar and d
 
   // Exercise the actual HTML renderers with a read-only diary and no browser.
   const app = {};
+  let onToggle;
   const document = {
-    querySelector: () => app, addEventListener() {}, body: { append() {} },
+    querySelector: () => app, body: { append() {} },
+    addEventListener(type, listener, capture) {
+      if (type === 'toggle') {
+        assert.equal(capture, true, 'The native toggle event does not bubble');
+        onToggle = listener;
+      }
+    },
     createElement: () => ({ setAttribute() {}, addEventListener() {} }),
   };
   const location = { hash: '#dashboard' };
@@ -84,10 +92,14 @@ test('dashboard and diary keep future entries visible only in the calendar and d
   await import('../src/app.js?future-diary');
   const rows = app.innerHTML.split('class="diary-entry"').slice(1);
   assert.match(rows[0], /data-id="future"/);
-  assert.match(rows[0], /0:35\.00/);
+  assert.doesNotMatch(rows[0], /0:35\.00/);
   assert.doesNotMatch(rows[0], /record-marker/);
+  const futureExercises = diaryDisclosure(rows[0], onToggle).toggle(true);
+  assert.match(futureExercises, /0:35\.00/);
+  assert.doesNotMatch(futureExercises, /record-marker/);
   assert.match(rows[1], /data-id="today"/);
-  assert.equal(rows[1].match(/record-marker/g).length, 2); // Workout and exercise.
+  assert.equal(rows[1].match(/record-marker/g).length, 1);
+  assert.equal(diaryDisclosure(rows[1], onToggle).toggle(true).match(/record-marker/g).length, 1);
 
   raw = backupJSON([future]);
   location.hash = '#dashboard';

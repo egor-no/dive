@@ -320,18 +320,21 @@ function recordMarkers(entries) {
 }
 function workoutRow(w, markers, compact = false) {
   const isTimed = compact && hasTimedResults(w);
-  const best = markers.has(w.id);
+  const records = markers.get(w.id);
+  const exerciseCount = exercisesOf(w).length;
   const duration = totalDuration(w);
   const distance = totalDistance(w);
   const title = esc(w.title || (w.style ? STYLES[w.style] : 'Тренировка'));
-  const record = best ? `<span class="record-marker" aria-label="Личный рекорд">${icon('trophy')}</span>` : '';
+  const record = records ? `<span class="record-marker" aria-label="Личный рекорд">${icon('trophy')}</span>` : '';
   const share = !compact && !demo && w.date === dateKey() && canShareWorkout(w) ? shareWorkoutButton(w.id) : '';
   const rowTag = compact ? 'button' : 'div';
   const row = `<${rowTag} class="workout-row ${compact ? 'compact' : ''}" data-action="detail" data-id="${esc(w.id)}">
     ${compact ? `<span class="workout-symbol ${isTimed ? 'timed' : ''}">${icon(isTimed ? 'clock' : 'wave')}</span>` : `<time class="entry-date" datetime="${esc(w.date)}" aria-label="${dateLabel(w.date, { day: 'numeric', month: 'long', year: 'numeric' })}"><span class="entry-day">${w.date.slice(8)}</span><span class="entry-date-caption"><span>${dateLabel(w.date, { month: 'short' }).replace('.', '')}</span><span>${dateLabel(w.date, { weekday: 'short' })}</span></span></time>`}
-    <span class="workout-description"><span class="workout-title">${compact ? title : `<button type="button" class="workout-title-button" data-action="detail" data-id="${esc(w.id)}">${title}</button>`}${compact ? record : record || share ? `<span class="workout-title-icons">${record}${share}</span>` : ''}</span><span class="workout-subtitle">${compact ? `${dateLabel(w.date)} · ` : ''}${exercisesOf(w).length} ${plural(exercisesOf(w).length, 'задание', 'задания', 'заданий')}</span>${!compact && w.comment ? `<span class="workout-comment">${esc(w.comment)}</span>` : ''}</span>
+    <span class="workout-description"><span class="workout-title">${compact ? title : `<button type="button" class="workout-title-button" data-action="detail" data-id="${esc(w.id)}">${title}</button>`}${compact ? record : record || share ? `<span class="workout-title-icons">${record}${share}</span>` : ''}</span><span class="workout-subtitle">${compact ? `${dateLabel(w.date)} · ` : ''}${exerciseCount} ${plural(exerciseCount, 'задание', 'задания', 'заданий')}</span>${!compact && w.comment ? `<span class="workout-comment">${esc(w.comment)}</span>` : ''}</span>
     <span class="workout-numbers${!compact && distance === null ? ' unknown-distance' : ''}"><strong>${!compact && distance !== null ? `${number(distance)} <small>м</small>` : distanceLabel(distance)}</strong><span>${duration !== null ? `${formatCentiseconds(w.durationCs)} мин:сек` : 'В своём ритме'}</span></span>${icon('right', 'row-arrow')}</${rowTag}>`;
-  return compact ? row : `<div class="diary-entry"><div class="diary-entry-header">${row}</div>${exercisesOf(w).length ? `<details class="exercise-disclosure"><summary>Задания (${exercisesOf(w).length})</summary>${exerciseList(w, markers)}</details>` : ''}</div>`;
+  if (compact) return row;
+  const recordIds = records ? ` data-records="${esc([...records].join(' '))}"` : '';
+  return `<div class="diary-entry"><div class="diary-entry-header">${row}</div>${exerciseCount ? `<details class="exercise-disclosure" data-id="${esc(w.id)}"${recordIds}><summary>Задания (${exerciseCount})</summary></details>` : ''}</div>`;
 }
 function diary() {
   const months = [...new Set(workouts.map(w => w.date.slice(0, 7)))].sort().reverse();
@@ -641,8 +644,7 @@ function showForm(existing = null, initialDate = today, seed = null) {
     },
   });
 }
-function exerciseList(w, markers, comparisons = false) {
-  const records = markers.get(w.id);
+function exerciseList(w, records, comparisons = false) {
   const swims = comparisons ? timedResults([w]) : [];
   return w.blocks.map(b => `<section class="program-block compact-program"><h3>${esc(b.title)} · ${b.rounds} ${plural(b.rounds, 'проход', 'прохода', 'проходов')} · ${blockDistance(b)} м</h3><div class="diary-exercises">${b.exercises.map(e => {
     const overview = resultOverview(resultDraft(e), b.rounds, e.repeats ?? 1);
@@ -684,9 +686,8 @@ function showQuickResults(id, exerciseId) {
       const previous = await persist({ before: w, after: updated });
       const notices = demo ? [] : savedRecordNotices(previous, workouts, id);
       closeModal(true); render();
-      app.querySelectorAll('.exercise-quick-button').forEach(button => {
-        if (button.dataset.id === id && button.dataset.exerciseId === exerciseId) { const disclosure = button.closest('details'); if (disclosure) disclosure.open = true; }
-      });
+      const disclosure = app.querySelector(`details.exercise-disclosure[data-id="${w.id}"]`);
+      if (disclosure) disclosure.open = true;
       notifySaved('Результаты сохранены', notices);
     } catch (reason) { const error = form.querySelector('#quick-error'); error.textContent = reason.message; error.hidden = false; error.focus(); }
   });
@@ -698,7 +699,7 @@ function showDetail(id) {
   openModal(esc(w.title || 'Тренировка'), `
     <p class="modal-subtitle">${dateLabel(w.date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })} · ${exercisesOf(w).length} ${plural(exercisesOf(w).length, 'задание', 'задания', 'заданий')}</p>
     <div class="detail-grid"><div><span>Общая дистанция</span><strong>${distanceLabel(totalDistance(w))}</strong></div><div><span>Общая продолжительность</span><strong>${formatCentiseconds(w.durationCs)} <small>${duration === null ? '' : 'мин:сек'}</small></strong></div>${w.style ? `<div><span>Стиль исходной записи</span><strong>${STYLES[w.style]}</strong></div>` : ''}</div>
-    ${exercisesOf(w).length ? exerciseList(w, recordMarkers([w]), true) : '<p class="records-empty">Тренировка без отдельных заданий.</p>'}
+    ${exercisesOf(w).length ? exerciseList(w, recordMarkers([w]).get(w.id), true) : '<p class="records-empty">Тренировка без отдельных заданий.</p>'}
     <div class="detail-comment"><span class="eyebrow">ОБЩИЙ КОММЕНТАРИЙ И САМОЧУВСТВИЕ</span><p>${w.comment ? esc(w.comment) : 'Комментария нет.'}</p></div>
     <button class="text-link" data-action="copy-template" data-id="${esc(w.id)}">${icon('plus')}Создать на основе этой тренировки</button>
     <div class="modal-actions between"><button class="button danger-quiet" data-action="delete" data-id="${esc(w.id)}">${icon('trash')}Удалить</button><button class="button secondary" data-action="edit" data-id="${esc(w.id)}">${icon('edit')}Редактировать</button></div>`);
@@ -836,6 +837,14 @@ document.addEventListener('pointerdown', event => {
   if (!event.target.closest('.pace-point, .pace-tooltip')) hidePaceTooltip();
 });
 document.addEventListener('keydown', event => { if (event.key === 'Escape') hidePaceTooltip(); });
+// The native toggle event does not bubble. Only the summary exists before the first opening.
+document.addEventListener('toggle', ({ target }) => {
+  if (!target.open || !target.matches('details.exercise-disclosure') || target.childElementCount > 1) return;
+  const workout = workouts.find(w => w.id === target.dataset.id);
+  if (!workout) return;
+  const records = target.dataset.records ? new Set(target.dataset.records.split(' ')) : undefined;
+  target.insertAdjacentHTML('beforeend', exerciseList(workout, records));
+}, true);
 document.addEventListener('click', event => {
   const target = event.target.closest('[data-action]');
   if (!target || target.disabled) return;

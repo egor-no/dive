@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { Session } from 'node:inspector/promises';
 import { backupJSON, validateWorkout } from '../src/domain.js';
 import { checkBackupSize, MAX_BACKUP_MIB, readWorkouts, STORAGE_KEY } from '../src/storage.js';
+import { diaryDisclosure } from './diary-disclosure.js';
 
 const damaged = '  {"version":4,"workouts":[{"title":"Заплыв"\n';
 const workout = { id: 'swim', date: '2020-01-01', createdAt: '2020-01-01T10:00:00Z',
@@ -160,6 +161,39 @@ test('diary search cancels pending updates on navigation and keeps the query on 
   assert.match(ui.select('#app').innerHTML, /Таких записей пока нет/);
 });
 
+test('diary renders exercises on first opening only and searches unrendered exercises', async t => {
+  const source = validateWorkout({ ...workout, blocks: [{ id: 'b', title: 'Разминка', rounds: 1,
+    exercises: [{ id: 'e', distance: 50, repeats: 2, style: 'freestyle', technique: 'В ластах',
+      description: 'Ровный темп', resultMode: 'each', results: [
+        { id: 'r1', round: 1, repeat: 1, timeCs: 4100 },
+        { id: 'r2', round: 1, repeat: 2, timeCs: 3900 },
+      ] }] }] });
+  const ui = await openSettings(t, backupJSON([source, { ...workout, id: 'other' }]), { searchTimers: true });
+  ui.click('close-modal');
+  const page = ui.select('#app').innerHTML;
+  assert.equal(page.match(/class="exercise-disclosure"/g).length, 1);
+  assert.doesNotMatch(page, /diary-exercise|quick-results|Разминка|Ровный темп|В ластах|0:39\.00|repetition-summary/);
+  document.listeners.input({ target: { id: 'diary-search', value: 'ЛАСТАХ' } });
+  t.mock.timers.tick(300);
+  const filtered = ui.select('#diary-results').innerHTML;
+  assert.match(filtered, /class="diary-count">1 запись/);
+  assert.doesNotMatch(filtered, /data-id="other"|diary-exercise|repetition-summary/);
+  const details = diaryDisclosure(filtered, document.listeners.toggle);
+  assert.equal(details.toggle(false), '');
+  const opened = details.toggle(true);
+  assert.match(opened, /Разминка/);
+  assert.match(opened, /data-action="quick-results" data-id="swim" data-exercise-id="e"/);
+  assert.match(opened, /В ластах/);
+  assert.match(opened, /Ровный темп/);
+  assert.match(opened, /2 из 2 результатов/);
+  assert.match(opened, /record-marker/);
+  assert.match(opened, /repetition-summary/);
+  assert.match(opened, /0:39\.00/);
+  assert.match(opened, /0:41\.00/);
+  details.toggle(false);
+  assert.equal(details.toggle(true), opened);
+});
+
 test('diary calculates personal bests once per render and refreshes badges after filtering, storage changes and import', async t => {
   const entries = Array.from({ length: 10 }, (_, i) => validateWorkout({
     ...workout, id: 'swim-' + i, date: i < 5 ? '2020-01-01' : '2020-02-01',
@@ -175,23 +209,35 @@ test('diary calculates personal bests once per render and refreshes badges after
   await session.post('Profiler.enable');
   await session.post('Profiler.startPreciseCoverage', { callCount: true });
   const ui = await openSettings(t, backupJSON(entries), { searchTimers: true });
+  function calls(result, file, name) {
+    const url = new URL('../src/' + file, import.meta.url).href;
+    const script = result.find(script => script.url.split('?')[0] === url);
+    return script?.functions.find(fn => fn.functionName === name)?.ranges[0].count ?? 0;
+  }
   async function checkRender(rowCount, winner, root) {
     const { result } = await session.post('Profiler.takePreciseCoverage');
-    const domainURL = new URL('../src/domain.js', import.meta.url).href;
-    const domain = result.find(script => script.url === domainURL);
-    const calls = domain?.functions.find(fn => fn.functionName === 'personalBests')?.ranges[0].count;
-    assert.equal(calls, 1);
+    assert.equal(calls(result, 'domain.js', 'personalBests'), 1);
+    assert.equal(calls(result, 'app.js', 'exerciseList'), 0);
     if (root === '#diary-results') {
-      assert.equal(domain.functions.find(fn => fn.functionName === 'summary')?.ranges[0].count ?? 0, 0);
+      assert.equal(calls(result, 'domain.js', 'summary'), 0);
     }
     checkBadges(rowCount, winner, root);
+    const { result: openings } = await session.post('Profiler.takePreciseCoverage');
+    assert.equal(calls(openings, 'app.js', 'exerciseList'), rowCount);
+    assert.equal(calls(openings, 'domain.js', 'personalBests'), 0);
   }
   function checkBadges(rowCount, winner, root = '#app') {
     const rows = ui.select(root).innerHTML.split('class="diary-entry"').slice(1);
     assert.equal(rows.length, rowCount);
     for (const row of rows) {
       const id = row.match(/data-action="detail" data-id="([^"]+)"/)[1];
-      assert.equal((row.match(/record-marker/g) ?? []).length, id === winner ? 2 : 0, id);
+      assert.equal((row.match(/record-marker/g) ?? []).length, id === winner ? 1 : 0, id);
+      const details = diaryDisclosure(row, document.listeners.toggle);
+      assert.equal(details.dataset.id, id);
+      const exercises = details.toggle(true);
+      assert.equal((exercises.match(/record-marker/g) ?? []).length, id === winner ? 1 : 0, id);
+      details.toggle(false);
+      assert.equal(details.toggle(true), exercises);
     }
     if (winner) assert.ok(rows.some(row => row.includes(`data-id="${winner}"`)));
   }
@@ -216,6 +262,9 @@ test('diary calculates personal bests once per render and refreshes badges after
   ui.select('.inline-results').listeners.input({ target: { name: 'result-time', value: '51.00' } });
   await ui.select('#quick-results-form').listeners.submit({ preventDefault() {} });
   checkBadges(10, 'swim-8');
+  assert.equal(ui.select('details.exercise-disclosure[data-id="swim-9"]').open, true);
+  const saved = ui.select('#app').innerHTML.split('class="diary-entry"').find(row => row.includes('data-id="swim-9"'));
+  assert.match(diaryDisclosure(saved, document.listeners.toggle).toggle(true), /0:51\.00/);
   ui.click('detail', 'swim-8');
   assert.equal(ui.html().match(/record-marker/g)?.length, 1);
   ui.select('[data-action="delete"]').listeners.click();
