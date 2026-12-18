@@ -11,7 +11,7 @@ const valid = backupJSON([workout]);
 const emptyCopy = () => new Blob([backupJSON([])]);
 
 // Exercise the actual settings, import and download handlers with an in-memory diary.
-async function openSettings(t, initial, { webLocks = true } = {}) {
+async function openSettings(t, initial, { webLocks = true, searchTimers = false } = {}) {
   const downloads = [], writes = [];
   let locked = false;
   const storage = {
@@ -65,7 +65,8 @@ async function openSettings(t, initial, { webLocks = true } = {}) {
     t.after(() => { if (original) Object.defineProperty(globalThis, key, original); else delete globalThis[key]; });
   }
   t.mock.method(globalThis, 'setInterval', () => 0);
-  t.mock.method(globalThis, 'setTimeout', () => 0);
+  if (searchTimers) t.mock.timers.enable({ apis: ['setTimeout'] });
+  else t.mock.method(globalThis, 'setTimeout', () => 0);
   t.mock.method(URL, 'createObjectURL', blob => blob);
   await import(`../src/app.js?backup=${encodeURIComponent(t.name)}`);
   const click = (action, id, exerciseId) => document.listeners.click({ target: { closest: () => ({ dataset: { action, id, exerciseId } }) } });
@@ -87,6 +88,78 @@ async function openSettings(t, initial, { webLocks = true } = {}) {
   };
 }
 
+test('diary search updates only the results, preserves the selection and combines with the month filter', async t => {
+  const ui = await openSettings(t, backupJSON([
+    { ...workout, title: 'Утро' },
+    { ...workout, id: 'second', date: '2020-01-02', title: 'Вечер' },
+    { ...workout, id: 'third', date: '2020-02-01', comment: 'Раннее утро' },
+  ]), { searchTimers: true });
+  ui.click('close-modal');
+  const app = ui.select('#app');
+  assert.match(app.innerHTML, /id="diary-results"/);
+  Object.defineProperty(app, 'innerHTML', { writable: false }); // Any full render must fail.
+  const updates = [];
+  Object.defineProperty(ui.select('#diary-results'), 'innerHTML', { set(html) { updates.push(html); } });
+  const input = ui.select('#diary-search');
+  const month = ui.select('#diary-month');
+  input.id = 'diary-search';
+  month.id = 'diary-month';
+  input.focus = () => assert.fail('The search field should not need refocusing');
+  const search = value => {
+    input.value = value;
+    document.listeners.input({ target: input });
+  };
+  const ids = () => [...updates.at(-1).matchAll(/class="workout-row\b[^"]*" data-action="detail" data-id="([^"]+)"/g)].map(m => m[1]);
+
+  search('У');
+  t.mock.timers.tick(100);
+  input.selectionStart = 1;
+  input.selectionEnd = 3;
+  search('УТРО');
+  t.mock.timers.tick(100);
+  assert.equal(updates.length, 0);
+  t.mock.timers.tick(150);
+  assert.equal(updates.length, 1);
+  assert.deepEqual([input.selectionStart, input.selectionEnd], [1, 3]);
+  assert.deepEqual(ids(), ['third', 'swim']);
+  assert.match(updates.at(-1), /class="diary-count">2 записи/);
+  assert.equal(updates.at(-1).match(/class="diary-group"/g).length, 2);
+
+  month.value = '2020-01';
+  document.listeners.change({ target: month });
+  assert.deepEqual(ids(), ['swim']);
+  search('нет совпадений');
+  search('');
+  assert.deepEqual(ids(), ['second', 'swim']);
+  t.mock.timers.tick(300);
+  assert.equal(updates.length, 3);
+  search('нет совпадений');
+  t.mock.timers.tick(300);
+  assert.deepEqual(ids(), []);
+  assert.match(updates.at(-1), /class="diary-count">0 записей/);
+  assert.match(updates.at(-1), /Таких записей пока нет/);
+  assert.match(updates.at(-1), /data-action="reset-filters"/);
+  ui.click('reset-filters');
+  assert.equal(input.value, '');
+  assert.equal(month.value, '');
+  assert.deepEqual(ids(), ['third', 'second', 'swim']);
+});
+
+test('diary search cancels pending updates on navigation and keeps the query on return', async t => {
+  const ui = await openSettings(t, valid, { searchTimers: true });
+  window.scrollTo = () => {};
+  document.listeners.input({ target: { id: 'diary-search', value: 'нет совпадений' } });
+  location.hash = '#dashboard';
+  window.listeners.hashchange();
+  assert.doesNotMatch(ui.select('#app').innerHTML, /id="diary-results"/);
+  Object.defineProperty(ui.select('#diary-results'), 'innerHTML', { writable: false });
+  t.mock.timers.tick(300);
+  location.hash = '#diary';
+  window.listeners.hashchange();
+  assert.match(ui.select('#app').innerHTML, /id="diary-search"[^>]*value="нет совпадений"/);
+  assert.match(ui.select('#app').innerHTML, /Таких записей пока нет/);
+});
+
 test('diary calculates personal bests once per render and refreshes badges after filtering, storage changes and import', async t => {
   const entries = Array.from({ length: 10 }, (_, i) => validateWorkout({
     ...workout, id: 'swim-' + i, date: i < 5 ? '2020-01-01' : '2020-02-01',
@@ -101,17 +174,20 @@ test('diary calculates personal bests once per render and refreshes badges after
   t.after(() => session.disconnect());
   await session.post('Profiler.enable');
   await session.post('Profiler.startPreciseCoverage', { callCount: true });
-  const ui = await openSettings(t, backupJSON(entries));
-  async function checkRender(rowCount, winner) {
+  const ui = await openSettings(t, backupJSON(entries), { searchTimers: true });
+  async function checkRender(rowCount, winner, root) {
     const { result } = await session.post('Profiler.takePreciseCoverage');
     const domainURL = new URL('../src/domain.js', import.meta.url).href;
     const domain = result.find(script => script.url === domainURL);
     const calls = domain?.functions.find(fn => fn.functionName === 'personalBests')?.ranges[0].count;
     assert.equal(calls, 1);
-    checkBadges(rowCount, winner);
+    if (root === '#diary-results') {
+      assert.equal(domain.functions.find(fn => fn.functionName === 'summary')?.ranges[0].count ?? 0, 0);
+    }
+    checkBadges(rowCount, winner, root);
   }
-  function checkBadges(rowCount, winner) {
-    const rows = ui.select('#app').innerHTML.split('class="diary-entry"').slice(1);
+  function checkBadges(rowCount, winner, root = '#app') {
+    const rows = ui.select(root).innerHTML.split('class="diary-entry"').slice(1);
     assert.equal(rows.length, rowCount);
     for (const row of rows) {
       const id = row.match(/data-action="detail" data-id="([^"]+)"/)[1];
@@ -120,8 +196,12 @@ test('diary calculates personal bests once per render and refreshes badges after
     if (winner) assert.ok(rows.some(row => row.includes(`data-id="${winner}"`)));
   }
   await checkRender(10, 'swim-9');
+  document.listeners.input({ target: { id: 'diary-search', value: '5' } });
+  document.listeners.input({ target: { id: 'diary-search', value: '50' } });
+  t.mock.timers.tick(300);
+  await checkRender(10, 'swim-9', '#diary-results');
   document.listeners.change({ target: { id: 'diary-month', value: '2020-01' } });
-  await checkRender(5, null); // The actual record is outside the filter.
+  await checkRender(5, null, '#diary-results'); // The actual record is outside the filter.
   const edited = structuredClone(entries);
   edited[0].blocks[0].exercises[0].results[0].timeCs = 4000;
   ui.changeStorage(backupJSON(edited));

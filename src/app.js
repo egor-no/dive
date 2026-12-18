@@ -87,6 +87,7 @@ let realWorkouts = [];
 
 let filterMonth = '';
 let filterSearch = '';
+let diarySearchTimer;
 let statsPeriod = 'all';
 let selectedPace = '';
 let recordPreview = null;
@@ -162,6 +163,7 @@ function statCard(label, value, unit, caption, symbol, accent = false) {
   return `<article class="stat-card ${accent ? 'accent' : ''}"><div class="stat-label">${label}${icon(symbol)}</div><div class="stat-value">${value}<span>${unit}</span></div><p>${caption}</p></article>`;
 }
 function render() {
+  clearTimeout(diarySearchTimer);
   stopYearJourney?.();
   stopYearJourney = null;
   const stats = summary(workouts, today);
@@ -333,15 +335,26 @@ function workoutRow(w, markers, compact = false) {
 }
 function diary() {
   const months = [...new Set(workouts.map(w => w.date.slice(0, 7)))].sort().reverse();
-  const items = sortedWorkouts(workouts.filter(w =>
+  return `<div class="diary-toolbar"><div class="diary-inputs"><label class="search-box">${icon('search')}<input id="diary-search" type="search" placeholder="Найти в дневнике" aria-label="Поиск по комментариям, стилю и дистанции" maxlength="200" value="${esc(filterSearch)}"></label><select id="diary-month" aria-label="Месяц тренировок"><option value="">Все месяцы</option>${months.map(key => `<option value="${key}" ${filterMonth === key ? 'selected' : ''}>${monthLabel(key)}</option>`).join('')}</select></div><button type="button" class="button secondary small diary-library-button" data-action="library">${icon('book')}Библиотека</button></div>
+    <div id="diary-results">${diaryResults()}</div>`;
+}
 
+function updateDiaryResults(delay = 0) {
+  clearTimeout(diarySearchTimer);
+  const update = () => { document.querySelector('#diary-results').innerHTML = diaryResults(); };
+  if (delay) diarySearchTimer = setTimeout(update, delay);
+  else update();
+}
+
+function diaryResults() {
+  const query = filterSearch.toLocaleLowerCase('ru');
+  const items = sortedWorkouts(workouts.filter(w =>
     (!filterMonth || w.date.startsWith(filterMonth)) &&
-    (!filterSearch || `${w.title} ${w.comment} ${STYLES[w.style] || ''} ${totalDistance(w) || ''} ${exercisesOf(w).map(e => `${e.description} ${e.technique} ${STYLES[e.style]} ${e.distance}`).join(' ')}`.toLocaleLowerCase('ru').includes(filterSearch.toLocaleLowerCase('ru')))));
+    (!query || `${w.title} ${w.comment} ${STYLES[w.style] || ''} ${totalDistance(w) || ''} ${exercisesOf(w).map(e => `${e.description} ${e.technique} ${STYLES[e.style]} ${e.distance}`).join(' ')}`.toLocaleLowerCase('ru').includes(query))));
   const markers = recordMarkers(items);
   const groups = new Map();
   items.forEach(w => { const key = w.date.slice(0, 7); if (!groups.has(key)) groups.set(key, []); groups.get(key).push(w); });
-  return `<div class="diary-toolbar"><div class="diary-inputs"><label class="search-box">${icon('search')}<input id="diary-search" type="search" placeholder="Найти в дневнике" aria-label="Поиск по комментариям, стилю и дистанции" maxlength="200" value="${esc(filterSearch)}"></label><select id="diary-month" aria-label="Месяц тренировок"><option value="">Все месяцы</option>${months.map(key => `<option value="${key}" ${filterMonth === key ? 'selected' : ''}>${monthLabel(key)}</option>`).join('')}</select></div><button type="button" class="button secondary small diary-library-button" data-action="library">${icon('book')}Библиотека</button></div>
-    <div class="diary-count">${items.length} ${plural(items.length, 'запись', 'записи', 'записей')} <span>Всё начинается с одного заплыва</span></div>
+  return `<div class="diary-count">${items.length} ${plural(items.length, 'запись', 'записи', 'записей')} <span>Всё начинается с одного заплыва</span></div>
     ${items.length ? [...groups].map(([key, entries]) => `<section class="diary-group"><div class="section-intro"><h2>${monthLabel(key)}</h2><span class="muted">${number(entries.reduce((sum, w) => sum + (totalDistance(w) || 0), 0))} м</span></div><div class="panel diary-list">${entries.map(w => workoutRow(w, markers)).join('')}</div></section>`).join('') : `<section class="panel">${emptyState(workouts.length ? 'Таких записей пока нет' : 'Ваша история начинается здесь', workouts.length ? 'Попробуйте другой месяц или поисковый запрос.' : 'Добавляйте тренировки с результатами или просто отмечайте дни, проведённые в бассейне.', workouts.length ? 'reset-filters' : 'add', workouts.length ? 'Сбросить фильтры' : 'Добавить тренировку', 'book')}</section>`}`;
 }
 function barChart(series, metric, label, unit, daily = false) {
@@ -851,7 +864,12 @@ document.addEventListener('click', event => {
   else if (action === 'prev-month' || action === 'next-month') { calendarMonth = monthKey(action === 'prev-month' ? -1 : 1, `${calendarMonth}-01`); render(); }
   else if (action === 'calendar-today') { calendarMonth = today.slice(0, 7); render(); }
 
-  else if (action === 'reset-filters') { filterMonth = ''; filterSearch = ''; render(); }
+  else if (action === 'reset-filters') {
+    filterMonth = ''; filterSearch = '';
+    document.querySelector('#diary-month').value = '';
+    document.querySelector('#diary-search').value = '';
+    updateDiaryResults();
+  }
   else if (action === 'stats-period') {
     statsPeriod = target.dataset.value; render();
     document.querySelector(`[data-action="stats-period"][data-value="${statsPeriod}"]`)?.focus();
@@ -886,16 +904,13 @@ document.addEventListener('change', event => {
     document.querySelector('#report-year')?.focus({ preventScroll: true });
     return;
   }
-  if (event.target.id === 'diary-month') { filterMonth = event.target.value; render(); document.querySelector('#diary-month')?.focus(); }
+  if (event.target.id === 'diary-month') { filterMonth = event.target.value; updateDiaryResults(); }
   else if (event.target.id === 'pace-selection') { selectedPace = event.target.value; render(); document.querySelector('#pace-selection')?.focus(); }
 });
 document.addEventListener('input', event => {
   if (event.target.id === 'diary-search') {
-    const position = event.target.selectionStart;
     filterSearch = event.target.value;
-    render();
-    const input = document.querySelector('#diary-search');
-    input.focus(); input.setSelectionRange(position, position);
+    updateDiaryResults(filterSearch ? 180 : 0);
   }
 });
 function refreshDiary() {
