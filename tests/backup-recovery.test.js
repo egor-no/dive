@@ -110,7 +110,7 @@ test('diary search updates only the results, preserves the selection and combine
     input.value = value;
     document.listeners.input({ target: input });
   };
-  const ids = () => [...updates.at(-1).matchAll(/class="workout-row\b[^"]*" data-action="detail" data-id="([^"]+)"/g)].map(m => m[1]);
+  const ids = () => diaryIds(updates.at(-1));
 
   search('У');
   t.mock.timers.tick(100);
@@ -194,6 +194,140 @@ test('diary renders exercises on first opening only and searches unrendered exer
   assert.equal(details.toggle(true), opened);
 });
 
+async function profileDiary(t) {
+  // Count calls to the real ES module function. Each snapshot resets the counters.
+  const session = new Session();
+  session.connect();
+  t.after(() => session.disconnect());
+  await session.post('Profiler.enable');
+  await session.post('Profiler.startPreciseCoverage', { callCount: true });
+  function calls(result, file, name) {
+    const url = new URL('../src/' + file, import.meta.url).href;
+    const script = result.find(script => script.url.split('?')[0] === url);
+    return script?.functions.find(fn => fn.functionName === name)?.ranges[0].count ?? 0;
+  }
+  return { session, calls };
+}
+
+// 25 March entries followed by 20 February entries. The record is on the second page.
+function pagedWorkouts() {
+  return Array.from({ length: 45 }, (_, i) => validateWorkout({
+    ...workout, id: 'swim-' + i, date: new Date(Date.UTC(2020, 2, 25 - i)).toISOString().slice(0, 10),
+    title: i < 20 ? 'Разминка' : 'Спринт',
+    blocks: [{ id: 'b', title: 'Серия', rounds: 1, exercises: [{
+      id: 'e', distance: 100, style: 'freestyle', technique: '', description: '', resultMode: 'best',
+      results: [{ id: 'r', round: null, repeat: null, timeCs: i === 39 ? 3900 : 4500 + i }],
+    }] }],
+  }));
+}
+
+function diaryIds(html) {
+  return [...html.matchAll(/class="workout-row\b[^"]*" data-action="detail" data-id="([^"]+)"/g)].map(m => m[1]);
+}
+
+test('diary pagination appends only new rows, continues months and reuses personal bests', async t => {
+  const entries = pagedWorkouts();
+  const { session, calls } = await profileDiary(t);
+  const ui = await openSettings(t, backupJSON([...entries].reverse()));
+  ui.click('close-modal');
+  const app = ui.select('#app');
+  const first = app.innerHTML;
+  assert.match(first, /class="diary-count">45 записей/);
+  assert.match(first, /id="diary-more">Показать ещё/);
+  assert.match(first, /2\s?500 м<\/span>/);
+  assert.doesNotMatch(first, /record-marker|id="diary-list-2020-02"/);
+  assert.deepEqual(diaryIds(first), entries.slice(0, 20).map(w => w.id));
+  Object.defineProperty(app, 'innerHTML', { writable: false });
+  Object.defineProperty(ui.select('#diary-results'), 'innerHTML', { writable: false });
+  const button = ui.select('#diary-more');
+  const added = [];
+  for (const [element, position] of [[ui.select('#diary-list-2020-03'), 'beforeend'],
+    [button, 'beforebegin'], [ui.select('#diary-list-2020-02'), 'beforeend']]) {
+    element.insertAdjacentHTML = (where, html) => {
+      assert.equal(where, position);
+      added.push(html);
+    };
+  }
+  const removed = t.mock.method(button, 'remove');
+  const { result: initial } = await session.post('Profiler.takePreciseCoverage');
+  assert.equal(calls(initial, 'domain.js', 'personalBests'), 1);
+  assert.equal(calls(initial, 'app.js', 'workoutRow'), 20);
+  button.listeners.click();
+  const { result: more } = await session.post('Profiler.takePreciseCoverage');
+  assert.equal(calls(more, 'app.js', 'workoutRow'), 20);
+  assert.equal(calls(more, 'domain.js', 'personalBests'), 0);
+  assert.equal(calls(more, 'app.js', 'exerciseList'), 0);
+  assert.equal(removed.mock.callCount(), 0);
+  assert.equal(diaryIds(added[0]).length, 5);
+  assert.equal(diaryIds(added[1]).length, 15);
+  assert.match(added[1], /id="diary-list-2020-02"/);
+  const record = added[1].split('class="diary-entry"').at(-1);
+  assert.match(record, /record-marker/);
+  assert.match(diaryDisclosure(record, document.listeners.toggle).toggle(true), /record-marker/);
+  button.listeners.click();
+  const { result: last } = await session.post('Profiler.takePreciseCoverage');
+  assert.equal(calls(last, 'app.js', 'workoutRow'), 5);
+  assert.equal(calls(last, 'domain.js', 'personalBests'), 0);
+  assert.equal(removed.mock.callCount(), 1);
+  const all = first + added.join('');
+  assert.equal(all.match(/class="diary-group"/g).length, 2);
+  assert.deepEqual(diaryIds(all), entries.map(w => w.id));
+});
+
+test('diary pagination filters the full history and resets on search, clear and month changes', async t => {
+  const entries = pagedWorkouts();
+  const ui = await openSettings(t, backupJSON(entries), { searchTimers: true });
+  ui.click('close-modal');
+  const more = () => ui.select('#diary-more').listeners.click();
+  const results = () => ui.select('#diary-results').innerHTML;
+  const search = value => document.listeners.input({ target: { id: 'diary-search', value } });
+  const month = value => document.listeners.change({ target: { id: 'diary-month', value } });
+  more();
+  search('СПРИНТ');
+  t.mock.timers.tick(200);
+  assert.match(results(), /class="diary-count">25 записей/);
+  assert.deepEqual(diaryIds(results()), entries.slice(20, 40).map(w => w.id));
+  assert.match(results(), /id="diary-more"/);
+  search('Спринт');
+  more(); // A click on the previous results during the search debounce must not raise the new limit.
+  t.mock.timers.tick(200);
+  assert.deepEqual(diaryIds(results()), entries.slice(20, 40).map(w => w.id));
+  more();
+  search('');
+  assert.deepEqual(diaryIds(results()), entries.slice(0, 20).map(w => w.id));
+  more();
+  month('2020-03');
+  assert.match(results(), /class="diary-count">25 записей/);
+  assert.equal(diaryIds(results()).length, 20);
+  assert.match(results(), /id="diary-more"/);
+  month('2020-02');
+  assert.deepEqual(diaryIds(results()), entries.slice(25).map(w => w.id));
+  assert.doesNotMatch(results(), /id="diary-more"/);
+  search('Разминка');
+  t.mock.timers.tick(200);
+  assert.match(results(), /Таких записей пока нет/);
+  ui.click('reset-filters');
+  assert.equal(diaryIds(results()).length, 20);
+  assert.match(results(), /class="diary-count">45 записей/);
+});
+
+test('diary pagination reopens a quick edit even if another tab moves it past the visible limit', async t => {
+  const entries = pagedWorkouts();
+  const ui = await openSettings(t, backupJSON(entries));
+  ui.click('close-modal');
+  ui.select('#diary-more').listeners.click();
+  ui.click('quick-results', 'swim-39', 'e');
+  ui.select('.inline-results').listeners.input({ target: { name: 'result-time', value: '51.00' } });
+  ui.storage.raw = backupJSON([{ ...workout, id: 'new', date: '2020-04-01' }, ...entries]);
+  await ui.select('#quick-results-form').listeners.submit({ preventDefault() {} });
+  const page = ui.select('#app').innerHTML;
+  assert.equal(diaryIds(page)[40], 'swim-39');
+  assert.equal(ui.select('details.exercise-disclosure[data-id="swim-39"]').open, true);
+  const saved = page.split('class="diary-entry"')[41];
+  assert.match(diaryDisclosure(saved, document.listeners.toggle).toggle(true), /0:51\.00/);
+  assert.doesNotMatch(saved, /record-marker/);
+});
+
 test('diary calculates personal bests once per render and refreshes badges after filtering, storage changes and import', async t => {
   const entries = Array.from({ length: 10 }, (_, i) => validateWorkout({
     ...workout, id: 'swim-' + i, date: i < 5 ? '2020-01-01' : '2020-02-01',
@@ -202,18 +336,8 @@ test('diary calculates personal bests once per render and refreshes badges after
       results: [{ id: 'r', round: null, repeat: null, timeCs: 5000 - i }],
     }] }],
   }));
-  // Count calls to the real ES module function. Each snapshot resets the counters.
-  const session = new Session();
-  session.connect();
-  t.after(() => session.disconnect());
-  await session.post('Profiler.enable');
-  await session.post('Profiler.startPreciseCoverage', { callCount: true });
+  const { session, calls } = await profileDiary(t);
   const ui = await openSettings(t, backupJSON(entries), { searchTimers: true });
-  function calls(result, file, name) {
-    const url = new URL('../src/' + file, import.meta.url).href;
-    const script = result.find(script => script.url.split('?')[0] === url);
-    return script?.functions.find(fn => fn.functionName === name)?.ranges[0].count ?? 0;
-  }
   async function checkRender(rowCount, winner, root) {
     const { result } = await session.post('Profiler.takePreciseCoverage');
     assert.equal(calls(result, 'domain.js', 'personalBests'), 1);

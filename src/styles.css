@@ -395,6 +395,7 @@ button:focus-visible,a:focus-visible,summary:focus-visible { outline-color:var(-
 .diary-page .diary-count { margin:19px 0 28px; color:var(--ink); font-size:11px; gap:15px; line-height:1.6; }
 .diary-page .diary-count>span { color:var(--slate); }
 .diary-page .diary-group { margin-bottom:32px; }
+.diary-page .diary-more { display:flex; margin:0 auto; }
 .diary-page .diary-group>.section-intro { margin:0; padding:14px 0; border-top:1px solid var(--ink); border-bottom:1px solid var(--line); }
 .diary-page .diary-group>.section-intro h2 { font-family:var(--display); font-size:23px; font-weight:700; letter-spacing:-.5px; }
 .diary-page .diary-group>.section-intro>.muted { font-size:13px; font-variant-numeric:tabular-nums; color:var(--slate); }

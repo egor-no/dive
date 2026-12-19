@@ -85,6 +85,8 @@ let stopYearJourney;
 let demo = false;
 let realWorkouts = [];
 
+const DIARY_PAGE_SIZE = 20;
+let diaryLimit = DIARY_PAGE_SIZE;
 let filterMonth = '';
 let filterSearch = '';
 let diarySearchTimer;
@@ -162,8 +164,11 @@ function regularityText(stats) {
 function statCard(label, value, unit, caption, symbol, accent = false) {
   return `<article class="stat-card ${accent ? 'accent' : ''}"><div class="stat-label">${label}${icon(symbol)}</div><div class="stat-value">${value}<span>${unit}</span></div><p>${caption}</p></article>`;
 }
-function render() {
+function render({ revealWorkoutId } = {}) {
   clearTimeout(diarySearchTimer);
+  diarySearchTimer = null;
+  if (view !== 'diary') diaryLimit = DIARY_PAGE_SIZE;
+  const list = view === 'diary' ? diaryResults(revealWorkoutId) : null;
   stopYearJourney?.();
   stopYearJourney = null;
   const stats = summary(workouts, today);
@@ -187,10 +192,11 @@ function render() {
       ${legacyResultsNotice(workouts)}
       ${activeNav !== view ? `<a class="text-link achievements-back" href="#stats">${icon('left')}К статистике</a>` : ''}
       ${view === 'dashboard' ? journalHeader() : `<header class="page-header"><div><p class="eyebrow">${titles[view][0]}</p><h1>${titles[view][1]}<span class="title-dot">.</span></h1><p class="header-date">${view === 'diary' ? 'Место для больших дистанций и маленьких побед.' : view === 'achievements' ? 'Ваши лучшие результаты за всю историю, по сегодняшний день.' : view === 'month' ? 'Соберите пройденный путь в одну историю.' : view === 'year' ? 'Ваши дистанции и личные рекорды за календарный год.' : 'Замечайте изменения, наслаждайтесь процессом.'}</p></div>${isReport ? '' : `<button class="button primary" data-action="add">${icon('plus')}<span>Добавить тренировку</span></button>`}</header>`}
-      ${view === 'dashboard' ? dashboard(stats) : view === 'diary' ? diary() : view === 'achievements' ? achievements() : view === 'month' ? monthSummaryPage(demo ? realWorkouts : workouts, Boolean(storageError)) : view === 'year' ? yearSummaryPage(demo ? realWorkouts : workouts, reportYear, today) : statistics()}
+      ${view === 'dashboard' ? dashboard(stats) : view === 'diary' ? diary(list.html) : view === 'achievements' ? achievements() : view === 'month' ? monthSummaryPage(demo ? realWorkouts : workouts, Boolean(storageError)) : view === 'year' ? yearSummaryPage(demo ? realWorkouts : workouts, reportYear, today) : statistics()}
       <footer class="page-footer"><span>НЫРОК <span class="footer-dot">•</span> В своём ритме</span><span>${icon('shield')} Только вы и ваша история</span></footer>
     </main>
     <nav class="mobile-nav" aria-label="Мобильная навигация">${nav.map(([key, symbol, label]) => `<a href="#${key}" class="${activeNav === key ? 'active' : ''}" ${activeNav === key ? `aria-current="${view === key ? 'page' : 'location'}"` : ''}>${icon(symbol)}${label}</a>`).join('')}<button data-action="settings">${icon('settings')}Данные</button></nav>`;
+  if (list) list.mount();
   if (view === 'stats') mountPaceTooltip();
   if (isReport) {
     stopYearJourney = mountYearJourney(app);
@@ -336,29 +342,73 @@ function workoutRow(w, markers, compact = false) {
   const recordIds = records ? ` data-records="${esc([...records].join(' '))}"` : '';
   return `<div class="diary-entry"><div class="diary-entry-header">${row}</div>${exerciseCount ? `<details class="exercise-disclosure" data-id="${esc(w.id)}"${recordIds}><summary>Задания (${exerciseCount})</summary></details>` : ''}</div>`;
 }
-function diary() {
+function diary(results) {
   const months = [...new Set(workouts.map(w => w.date.slice(0, 7)))].sort().reverse();
   return `<div class="diary-toolbar"><div class="diary-inputs"><label class="search-box">${icon('search')}<input id="diary-search" type="search" placeholder="Найти в дневнике" aria-label="Поиск по комментариям, стилю и дистанции" maxlength="200" value="${esc(filterSearch)}"></label><select id="diary-month" aria-label="Месяц тренировок"><option value="">Все месяцы</option>${months.map(key => `<option value="${key}" ${filterMonth === key ? 'selected' : ''}>${monthLabel(key)}</option>`).join('')}</select></div><button type="button" class="button secondary small diary-library-button" data-action="library">${icon('book')}Библиотека</button></div>
-    <div id="diary-results">${diaryResults()}</div>`;
+    <div id="diary-results">${results}</div>`;
 }
 
 function updateDiaryResults(delay = 0) {
   clearTimeout(diarySearchTimer);
-  const update = () => { document.querySelector('#diary-results').innerHTML = diaryResults(); };
+  diaryLimit = DIARY_PAGE_SIZE;
+  const update = () => {
+    diarySearchTimer = null;
+    const list = diaryResults();
+    document.querySelector('#diary-results').innerHTML = list.html;
+    list.mount();
+  };
   if (delay) diarySearchTimer = setTimeout(update, delay);
   else update();
 }
 
-function diaryResults() {
+function diaryResults(revealWorkoutId) {
   const query = filterSearch.toLocaleLowerCase('ru');
   const items = sortedWorkouts(workouts.filter(w =>
     (!filterMonth || w.date.startsWith(filterMonth)) &&
     (!query || `${w.title} ${w.comment} ${STYLES[w.style] || ''} ${totalDistance(w) || ''} ${exercisesOf(w).map(e => `${e.description} ${e.technique} ${STYLES[e.style]} ${e.distance}`).join(' ')}`.toLocaleLowerCase('ru').includes(query))));
   const markers = recordMarkers(items);
-  const groups = new Map();
-  items.forEach(w => { const key = w.date.slice(0, 7); if (!groups.has(key)) groups.set(key, []); groups.get(key).push(w); });
-  return `<div class="diary-count">${items.length} ${plural(items.length, 'запись', 'записи', 'записей')} <span>Всё начинается с одного заплыва</span></div>
-    ${items.length ? [...groups].map(([key, entries]) => `<section class="diary-group"><div class="section-intro"><h2>${monthLabel(key)}</h2><span class="muted">${number(entries.reduce((sum, w) => sum + (totalDistance(w) || 0), 0))} м</span></div><div class="panel diary-list">${entries.map(w => workoutRow(w, markers)).join('')}</div></section>`).join('') : `<section class="panel">${emptyState(workouts.length ? 'Таких записей пока нет' : 'Ваша история начинается здесь', workouts.length ? 'Попробуйте другой месяц или поисковый запрос.' : 'Добавляйте тренировки с результатами или просто отмечайте дни, проведённые в бассейне.', workouts.length ? 'reset-filters' : 'add', workouts.length ? 'Сбросить фильтры' : 'Добавить тренировку', 'book')}</section>`}`;
+  const totals = new Map();
+  items.forEach((w, index) => {
+    const key = w.date.slice(0, 7);
+    totals.set(key, (totals.get(key) || 0) + (totalDistance(w) || 0));
+    if (w.id === revealWorkoutId && index >= diaryLimit) {
+      diaryLimit = (Math.floor(index / DIARY_PAGE_SIZE) + 1) * DIARY_PAGE_SIZE;
+    }
+  });
+
+  // Only the button for this result set retains the sorted entries and record markers.
+  function batch(start, end) {
+    const groups = new Map();
+    for (const w of items.slice(start, end)) {
+      const key = w.date.slice(0, 7);
+      groups.set(key, (groups.get(key) || '') + workoutRow(w, markers));
+    }
+    const previous = items[start - 1]?.date.slice(0, 7);
+    if (groups.has(previous)) {
+      document.querySelector(`#diary-list-${previous}`).insertAdjacentHTML('beforeend', groups.get(previous));
+      groups.delete(previous);
+    }
+    return [...groups].map(([key, rows]) => `<section class="diary-group"><div class="section-intro"><h2>${monthLabel(key)}</h2><span class="muted">${number(totals.get(key))} м</span></div><div class="panel diary-list" id="diary-list-${key}">${rows}</div></section>`).join('');
+  }
+
+  let shown = Math.min(items.length, diaryLimit);
+  const html = `<div class="diary-count">${items.length} ${plural(items.length, 'запись', 'записи', 'записей')} <span>Всё начинается с одного заплыва</span></div>
+    ${items.length ? batch(0, shown) : `<section class="panel">${emptyState(workouts.length ? 'Таких записей пока нет' : 'Ваша история начинается здесь', workouts.length ? 'Попробуйте другой месяц или поисковый запрос.' : 'Добавляйте тренировки с результатами или просто отмечайте дни, проведённые в бассейне.', workouts.length ? 'reset-filters' : 'add', workouts.length ? 'Сбросить фильтры' : 'Добавить тренировку', 'book')}</section>`}
+    ${shown < items.length ? '<button type="button" class="button secondary diary-more" id="diary-more">Показать ещё</button>' : ''}`;
+  function mount() {
+    if (shown === items.length) return;
+    const button = document.querySelector('#diary-more');
+    button.addEventListener('click', () => {
+      if (diarySearchTimer != null || !button.isConnected) return;
+      diaryLimit = shown + DIARY_PAGE_SIZE;
+      const next = Math.min(diaryLimit, items.length);
+      const sections = batch(shown, next);
+      if (sections) button.insertAdjacentHTML('beforebegin', sections);
+      shown = next;
+      if (shown === items.length) button.remove();
+    });
+  }
+  return { html, mount };
 }
 function barChart(series, metric, label, unit, daily = false) {
   const max = Math.max(...series.map(item => item[metric]), 1);
@@ -685,7 +735,7 @@ function showQuickResults(id, exerciseId) {
       const updated = validateWorkout(withExerciseResults(w, exerciseId, editor.getDraft()), today);
       const previous = await persist({ before: w, after: updated });
       const notices = demo ? [] : savedRecordNotices(previous, workouts, id);
-      closeModal(true); render();
+      closeModal(true); render({ revealWorkoutId: w.id });
       const disclosure = app.querySelector(`details.exercise-disclosure[data-id="${w.id}"]`);
       if (disclosure) disclosure.open = true;
       notifySaved('Результаты сохранены', notices);
@@ -809,6 +859,7 @@ function showImportPreview(pendingImport, expectedRaw) {
     try {
       await persist({ type: 'import', workouts: pendingImport, expectedRaw });
       filterMonth = ''; filterSearch = '';
+      diaryLimit = DIARY_PAGE_SIZE;
       closeModal(); render(); toast('Дневник восстановлен из резервной копии');
     } catch (error) { const element = document.querySelector('#import-confirm-error'); element.textContent = error.message; element.hidden = false; }
   });
