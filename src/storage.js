@@ -93,3 +93,81 @@ export async function commitWorkouts(storage, change, locks = workoutLocks()) {
     return { previous, ...writeWorkouts(storage, next, raw) };
   });
 }
+
+// A failed read is never an empty diary. An unreadable but accessible revision
+// can still be backed up and explicitly replaced after import confirmation.
+export class DiaryReadError extends Error {
+  constructor(cause, revision) {
+    super('Не удалось прочитать дневник.', { cause });
+    this.revision = revision;
+    this.canRecover = Boolean(revision);
+  }
+}
+
+/**
+ * Application storage contract. Reads and writes return { workouts, revision }.
+ * Treat the revision as opaque: retain the one shown at import preview.
+ * Save/delete also return the previous diary from the same transaction.
+ * Access the browser storage lazily because the getter itself can throw.
+ */
+export function createWorkoutStore({
+  getStorage = () => globalThis.localStorage,
+  getLocks = workoutLocks,
+  events = globalThis.window,
+} = {}) {
+  function snapshot() {
+    let revision;
+    try {
+      revision = getStorage().getItem(STORAGE_KEY);
+      return { workouts: parseStoredWorkouts(revision), revision };
+    } catch (error) {
+      throw new DiaryReadError(error, revision);
+    }
+  }
+
+  async function commit(change) {
+    try {
+      const { workouts, raw, previous } = await commitWorkouts(getStorage(), change, getLocks());
+      return { workouts, revision: raw, previous };
+    } catch (error) {
+      if (error.name === 'SecurityError' || error.name === 'NotAllowedError') {
+        throw new Error('Браузер запретил безопасную запись дневника. Изменения не сохранены. Проверьте разрешения сайта.', { cause: error });
+      }
+      throw error;
+    }
+  }
+
+  return {
+    get readOnlyMessage() { return getLocks()?.request ? '' : READ_ONLY_MESSAGE; },
+    async getAll() { return snapshot(); },
+    async saveWorkout(after, before = null) {
+      if (!after?.id || (before && before.id !== after.id)) throw new Error('Некорректный идентификатор тренировки.');
+      return commit({ before, after });
+    },
+    async deleteWorkout(before) {
+      if (!before?.id) throw new Error('Для удаления нужна исходная тренировка.');
+      return commit({ before });
+    },
+    async replaceAll(workouts, expectedRevision) {
+      if (expectedRevision === undefined) throw new Error('Нет доступа к дневнику. Проверьте разрешения браузера и откройте приложение заново.');
+      return commit({ type: 'import', workouts, expectedRaw: expectedRevision });
+    },
+    async getBackup() {
+      const current = snapshot();
+      return { ...current, blob: backupBlob(current.workouts) };
+    },
+    async getRecoveryBackup() {
+      let raw;
+      try { raw = getStorage().getItem(STORAGE_KEY); }
+      catch { return null; }
+      return raw ? new Blob([raw], { type: 'application/json;charset=utf-8' }) : null;
+    },
+    subscribe(listener) {
+      const onChange = event => {
+        if (event.key === STORAGE_KEY || event.key === null) return listener();
+      };
+      events.addEventListener('storage', onChange);
+      return () => events.removeEventListener('storage', onChange);
+    },
+  };
+}

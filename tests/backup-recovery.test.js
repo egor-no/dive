@@ -52,7 +52,7 @@ async function openSettings(t, initial, { webLocks = true, searchTimers = false 
     };
   }
   const document = { ...node(), body: node(), createElement: node };
-  const window = { ...node(), cancelAnimationFrame() {} };
+  const window = { ...node(), cancelAnimationFrame() {}, dispatchEvent(event) { this.listeners[event.type]?.(event); } };
   document.defaultView = window;
   const navigator = webLocks ? { locks: { async request(key, options, task) {
     assert.equal(key, STORAGE_KEY);
@@ -70,7 +70,9 @@ async function openSettings(t, initial, { webLocks = true, searchTimers = false 
   else t.mock.method(globalThis, 'setTimeout', () => 0);
   t.mock.method(URL, 'createObjectURL', blob => blob);
   await import(`../src/app.js?backup=${encodeURIComponent(t.name)}`);
-  const click = (action, id, exerciseId) => document.listeners.click({ target: { closest: () => ({ dataset: { action, id, exerciseId } }) } });
+  const click = (action, id, exerciseId) => document.listeners.click({
+    preventDefault() {}, stopPropagation() {}, target: { closest: () => ({ dataset: { action, id, exerciseId } }) },
+  });
   click('settings');
   return {
     downloads, writes, storage, click, select, html: () => select('#modal-root').innerHTML,
@@ -81,9 +83,9 @@ async function openSettings(t, initial, { webLocks = true, searchTimers = false 
       checkbox.listeners.change();
     },
     confirm: () => select('#confirm-import').listeners.click(),
-    changeStorage(raw) {
+    async changeStorage(raw) {
       storage.raw = raw;
-      window.listeners.storage({ key: STORAGE_KEY });
+      await window.listeners.storage({ key: STORAGE_KEY });
       return select('[data-backup-controls]')?.innerHTML;
     },
   };
@@ -374,7 +376,7 @@ test('diary calculates personal bests once per render and refreshes badges after
   await checkRender(5, null, '#diary-results'); // The actual record is outside the filter.
   const edited = structuredClone(entries);
   edited[0].blocks[0].exercises[0].results[0].timeCs = 4000;
-  ui.changeStorage(backupJSON(edited));
+  await ui.changeStorage(backupJSON(edited));
   await checkRender(5, 'swim-0');
   await ui.preview(new Blob([backupJSON(entries)]));
   await ui.confirm();
@@ -394,7 +396,7 @@ test('diary calculates personal bests once per render and refreshes badges after
   ui.select('[data-action="delete"]').listeners.click();
   await ui.select('#confirm-delete').listeners.click();
   checkBadges(9, 'swim-7');
-  ui.changeStorage(backupJSON([...readWorkouts(ui.storage), entries[8]]));
+  await ui.changeStorage(backupJSON([...readWorkouts(ui.storage), entries[8]]));
   checkBadges(10, 'swim-8');
 });
 
@@ -454,6 +456,43 @@ test('quick results survive a quota error and retry with the original IDs and ex
   assert.deepEqual(readWorkouts(ui.storage), [expected]);
 });
 
+test('overlapping diary reads refresh the open library only with the latest snapshot', async t => {
+  const ui = await openSettings(t, valid);
+  await ui.click('library');
+  const updates = [];
+  Object.defineProperty(ui.select('.favorite-library-results'), 'innerHTML', { set(html) { updates.push(html); } });
+  const source = name => backupJSON([{ ...workout, blocks: [{ id: 'b', title: 'Серия', rounds: 1,
+    favorite: true, favoriteName: name, exercises: [{ id: 'e', distance: 50,
+      style: 'freestyle', technique: '', description: '', resultMode: 'best', results: [] }] }] }]);
+  await Promise.all([ui.changeStorage(source('Старое название')), ui.changeStorage(source('Новое название'))]);
+  assert.equal(updates.length, 1);
+  assert.match(updates[0], /Новое название/);
+  assert.doesNotMatch(updates[0], /Старое название/);
+  assert.equal(ui.writes.length, 0);
+});
+
+test('an open workout card receives the updated diary and stops downloads on a read failure', async t => {
+  const ui = await openSettings(t, valid);
+  document.fonts = { ready: Promise.resolve() };
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'Image');
+  globalThis.Image = class { set src(value) { this.onload(); } };
+  t.after(() => { if (original) Object.defineProperty(globalThis, 'Image', original); else delete globalThis.Image; });
+  const canvas = ui.select('#workout-card-canvas');
+  canvas.getContext = () => new Proxy({ measureText: text => ({ width: String(text).length * 10 }) },
+    { get: (ctx, key) => ctx[key] ?? (() => {}) });
+  canvas.setAttribute = (key, value) => { canvas[key] = value; };
+  await ui.click('share-workout', workout.id);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(canvas['aria-label'], /500 м/);
+  await ui.changeStorage(backupJSON([{ ...workout, distance: 700 }]));
+  assert.match(canvas['aria-label'], /700 м/);
+  assert.equal(ui.select('#download-workout').disabled, false);
+  await ui.changeStorage(damaged);
+  assert.equal(ui.select('#download-workout').disabled, true);
+  assert.match(ui.select('.month-share-error').textContent, /Не удалось прочитать дневник/);
+  assert.equal(ui.writes.length, 0);
+});
+
 test('removing a library favorite only updates its source through the protected writer', async t => {
   const source = validateWorkout({ ...workout, blocks: [{ id: 'b', title: 'Серия', rounds: 1,
     favorite: true, favoriteName: 'Избранный блок', exercises: [{ id: 'e', distance: 50,
@@ -490,8 +529,8 @@ test('v2 import keeps the timed swim, legacy duration and result ID across a v4 
   assert.equal(exercise.results[0].round, null);
   assert.ok(exercise.results[0].id);
   ui.click('settings');
-  ui.click('export');
-  ui.changeStorage(valid);
+  await ui.click('export');
+  await ui.changeStorage(valid);
   await ui.preview(ui.downloads[0].blob);
   await ui.confirm();
   assert.deepEqual(readWorkouts(ui.storage), [saved]);
@@ -500,7 +539,7 @@ test('v2 import keeps the timed swim, legacy duration and result ID across a v4 
 test('without Web Locks the app can export but cannot import or discard an edited draft on save', async t => {
   const ui = await openSettings(t, valid, { webLocks: false });
   assert.match(ui.select('#app').innerHTML, /Без Web Locks/);
-  ui.click('export');
+  await ui.click('export');
   assert.deepEqual(JSON.parse(await ui.downloads[0].blob.text()).workouts, [workout]);
   await ui.preview(new Blob([backupJSON([{ ...workout, distance: 900 }])]));
   await ui.confirm();
@@ -531,7 +570,7 @@ test('import compares all saved dates and known distances and offers the current
   assert.match(html, /Текущий дневник[\s\S]*?>2<\/strong> тренировки[\s\S]*?01\.01\.2020 — 03\.02\.2021[\s\S]*?700 м/);
   assert.match(html, /Копия из файла[\s\S]*?>3<\/strong> тренировки[\s\S]*?02\.03\.2019 — 01\.05\.2099[\s\S]*?Известная дистанция[\s\S]*?450 м/);
   assert.doesNotMatch(html, /confirm-empty-import/);
-  ui.click('export');
+  await ui.click('export');
   assert.deepEqual(JSON.parse(await ui.downloads[0].blob.text()).workouts, current);
   assert.deepEqual(ui.writes, []);
 });
@@ -569,7 +608,7 @@ test('an empty diary needs no extra consent for an empty backup', async t => {
 test('an empty preview starts requiring consent if another tab adds the first workout', async t => {
   const ui = await openSettings(t, null);
   await ui.preview(emptyCopy());
-  ui.changeStorage(valid);
+  await ui.changeStorage(valid);
   assert.equal(ui.select('#empty-import-warning').hidden, false);
   assert.equal(ui.select('#confirm-import').disabled, true);
   await ui.confirm();
@@ -589,7 +628,7 @@ test('cancelling even after empty-copy consent leaves the original diary intact'
   assert.doesNotMatch(ui.html(), /id="confirm-import"/);
   assert.equal(ui.storage.raw, valid);
   assert.deepEqual(ui.writes, []);
-  ui.click('export');
+  await ui.click('export');
   assert.deepEqual(JSON.parse(await ui.downloads[0].blob.text()).workouts, [workout]);
 });
 
@@ -614,7 +653,7 @@ test('failed empty-copy write preserves the original and keeps the preview open'
   assert.match(ui.select('#import-confirm-error').textContent, /Изменения не сохранены/);
   assert.match(ui.html(), /id="confirm-import"/);
   assert.equal(ui.storage.raw, valid);
-  ui.click('export');
+  await ui.click('export');
   assert.deepEqual(JSON.parse(await ui.downloads[0].blob.text()).workouts, [workout]);
 });
 
@@ -656,12 +695,12 @@ test('readable UTF-8 export above 5 MiB can be restored without losing data', as
     ] },
   ] });
   const ui = await openSettings(t, backupJSON(entries, { compact: true }));
-  ui.click('export');
+  await ui.click('export');
   const file = ui.downloads[0].blob;
   const text = await file.text();
   assert.ok(file.size > 5 * 1024 * 1024 && text.length < 5 * 1024 * 1024);
   assert.equal(text, JSON.stringify(JSON.parse(text), null, 2));
-  ui.changeStorage(valid);
+  await ui.changeStorage(valid);
   await ui.preview(file);
   assert.deepEqual(ui.writes, []);
   await ui.confirm();
@@ -692,7 +731,7 @@ test('an oversized formatted backup is neither downloaded nor committed on impor
   assert.match(ui.select('#import-confirm-error').textContent, /после форматирования превышает/);
   assert.equal(ui.storage.raw, valid);
   assert.deepEqual(ui.writes, []);
-  ui.click('export');
+  await ui.click('export');
   assert.match(ui.select('#import-error, #import-confirm-error').textContent, /после форматирования превышает/);
   assert.deepEqual(ui.downloads, []);
 });
@@ -705,7 +744,7 @@ test('quota failure during import keeps the previous diary in memory and in stor
   assert.match(ui.select('#import-confirm-error').textContent, /недостаточно места/);
   assert.match(ui.html(), /id="confirm-import"/);
   assert.equal(ui.storage.raw, valid);
-  ui.click('export');
+  await ui.click('export');
   assert.deepEqual(JSON.parse(await ui.downloads[0].blob.text()).workouts, [workout]);
 });
 
@@ -731,9 +770,9 @@ test('damaged diary only offers the exact original and is replaced only after co
     assert.doesNotMatch(html, /data-action="export"|Скачать текущий дневник/);
     assert.match(html, /data-action="export-raw"/);
   }
-  ui.click('export');
+  await ui.click('export');
   assert.equal(ui.downloads.length, 0);
-  ui.click('export-raw');
+  await ui.click('export-raw');
   assert.match(ui.downloads[0].name, /^nyrok-recovery-/);
   assert.equal(await ui.downloads[0].blob.text(), damaged);
   assert.deepEqual(ui.writes, []);
@@ -749,10 +788,10 @@ test('unreadable or missing source never produces a substitute download', async 
   const ui = await openSettings(t, new Error('Storage access denied'));
   assert.match(ui.html(), /недоступны для скачивания/);
   assert.doesNotMatch(ui.html(), /data-action="export/);
-  ui.click('export');
-  ui.click('export-raw');
+  await ui.click('export');
+  await ui.click('export-raw');
   ui.storage.raw = null;
-  ui.click('export-raw');
+  await ui.click('export-raw');
   assert.deepEqual(ui.downloads, []);
   assert.deepEqual(ui.writes, []);
 });
@@ -762,7 +801,7 @@ test('export before the storage event includes the latest edits and additions wi
   const latest = [{ ...workout, title: 'Исправлено', distance: 750 }, { ...workout, id: 'added', distance: 900 }];
   const raw = backupJSON(latest, { compact: true });
   ui.storage.raw = raw;
-  ui.click('export');
+  await ui.click('export');
   assert.equal(ui.downloads.length, 1);
   assert.deepEqual(JSON.parse(await ui.downloads[0].blob.text()).workouts, latest);
   assert.equal(ui.storage.raw, raw);
@@ -775,7 +814,7 @@ test('export before the storage event refreshes the backup without authorizing a
   const latest = [{ ...workout, comment: 'Изменено после предпросмотра' }];
   const raw = backupJSON(latest);
   ui.storage.raw = raw;
-  ui.click('export');
+  await ui.click('export');
   assert.deepEqual(JSON.parse(await ui.downloads[0].blob.text()).workouts, latest);
   await ui.confirm();
   assert.match(ui.select('#import-confirm-error').textContent, /Импорт отменён/);
@@ -786,10 +825,10 @@ test('export before the storage event refreshes the backup without authorizing a
 test('export before the storage event never substitutes cached workouts for damaged data', async t => {
   const ui = await openSettings(t, valid);
   ui.storage.raw = damaged;
-  ui.click('export');
+  await ui.click('export');
   assert.deepEqual(ui.downloads, []);
   assert.match(ui.select('[data-backup-controls]').innerHTML, /data-action="export-raw"/);
-  ui.click('export-raw');
+  await ui.click('export-raw');
   assert.equal(await ui.downloads[0].blob.text(), damaged);
   assert.deepEqual(ui.writes, []);
 });
@@ -797,7 +836,7 @@ test('export before the storage event never substitutes cached workouts for dama
 test('export before the storage event refuses a stale backup if reading is denied', async t => {
   const ui = await openSettings(t, valid);
   ui.storage.raw = new DOMException('Denied', 'SecurityError');
-  ui.click('export');
+  await ui.click('export');
   assert.deepEqual(ui.downloads, []);
   assert.match(ui.select('[data-backup-controls]').innerHTML, /Не удалось прочитать существующий дневник/);
   assert.doesNotMatch(ui.select('[data-backup-controls]').innerHTML, /data-action="export/);
@@ -806,14 +845,14 @@ test('export before the storage event refuses a stale backup if reading is denie
 
 test('normal export works and an open import preview loses its export action on a read error', async t => {
   const ui = await openSettings(t, valid);
-  ui.click('export');
+  await ui.click('export');
   assert.deepEqual(JSON.parse(await ui.downloads[0].blob.text()).workouts, JSON.parse(valid).workouts);
   await ui.preview();
   assert.match(ui.html(), /Скачать текущий дневник/);
-  const updated = ui.changeStorage(damaged);
+  const updated = await ui.changeStorage(damaged);
   assert.match(updated, /При подтверждении импорта/);
   assert.doesNotMatch(updated, /data-action="export"/);
-  ui.click('export');
+  await ui.click('export');
   assert.equal(ui.downloads.length, 1);
   assert.deepEqual(ui.writes, []);
 });
@@ -822,7 +861,7 @@ test('an open import preview stays bound to its original diary across storage ev
   const ui = await openSettings(t, valid);
   await ui.preview();
   const changed = backupJSON([{ ...workout, distance: 700 }]);
-  ui.changeStorage(changed);
+  await ui.changeStorage(changed);
   assert.match(ui.select('#import-current').innerHTML, /700 м/);
   await ui.confirm();
   assert.match(ui.select('#import-confirm-error').textContent, /Импорт отменён/);
@@ -834,7 +873,7 @@ test('delete checks the content shown in the detail window even if its ID still 
   const ui = await openSettings(t, valid);
   ui.click('detail', 'swim');
   const changed = backupJSON([{ ...workout, comment: 'Изменено в другой вкладке' }]);
-  ui.changeStorage(changed);
+  await ui.changeStorage(changed);
   ui.select('[data-action="delete"]').listeners.click();
   await ui.select('#confirm-delete').listeners.click();
   assert.match(ui.select('#delete-error').textContent, /Удаление отменено/);
@@ -863,7 +902,7 @@ test('quick result draft stays open and dirty when another tab edits the same wo
   const ui = await openSettings(t, backupJSON([timed]));
   ui.click('quick-results', 'swim', 'exercise');
   ui.select('.inline-results').listeners.input({ target: { name: 'result-time', value: '39.15' } });
-  ui.changeStorage(backupJSON([{ ...timed, title: 'Другая версия' }]));
+  await ui.changeStorage(backupJSON([{ ...timed, title: 'Другая версия' }]));
   await ui.select('#quick-results-form').listeners.submit({ preventDefault() {} });
   assert.match(ui.select('#quick-error').textContent, /другой вкладке/);
   assert.match(ui.html(), /quick-results-form/);

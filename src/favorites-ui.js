@@ -89,8 +89,8 @@ export function openFavoriteLibrary({ getWorkouts, kind: fixedKind = null, onCho
       else closeName = openFavoriteName(entry.name, change);
     } catch (reason) { error.textContent = reason.message; error.hidden = false; }
   });
-  window.addEventListener('storage', render);
-  dispose = () => window.removeEventListener('storage', render);
+  window.addEventListener('nyrok:diary-updated', render);
+  dispose = () => window.removeEventListener('nyrok:diary-updated', render);
   render(); input.focus();
   return close;
 }

@@ -1,5 +1,4 @@
 import { WORKOUT_DESIGNS, workoutCardData, renderWorkoutCard, workoutCardPNG, loadWorkoutCardLogo } from './workout-card.js';
-import { STORAGE_KEY } from './storage.js';
 
 export const workoutShareHTML = () => `<div class="month-share-content workout-share-content">
   <div class="month-designs" role="group" aria-label="Оформление карточки">
@@ -63,8 +62,8 @@ export function mountWorkoutShare(dialog, { id, getWorkouts, getStorageError }) 
     announcement.textContent = `Выбрано оформление ${WORKOUT_DESIGNS[design].name}.`;
   });
   Promise.all([document.fonts.ready, loadWorkoutCardLogo()]).then(([, image]) => { logo = image; ready = true; refresh(); }).catch(showError);
-  const onStorage = event => { if (event.key === STORAGE_KEY || event.key === null) refresh(); };
-  window.addEventListener('storage', onStorage);
+  const onDiaryUpdate = () => refresh();
+  window.addEventListener('nyrok:diary-updated', onDiaryUpdate);
   download.addEventListener('click', async () => {
     if (disposed || busy || !ready) return;
     busy = true; download.disabled = true; download.textContent = 'Готовим PNG…';
@@ -90,5 +89,5 @@ export function mountWorkoutShare(dialog, { id, getWorkouts, getStorageError }) 
       }
     }
   });
-  return () => { disposed = true; window.removeEventListener('storage', onStorage); };
+  return () => { disposed = true; window.removeEventListener('nyrok:diary-updated', onDiaryUpdate); };
 }

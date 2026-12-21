@@ -13,7 +13,7 @@ import { summaryAnnouncementMonth } from './monthly-summary.js';
 import { canShareWorkout } from './workout-card.js';
 import { workoutShareHTML, mountWorkoutShare } from './workout-share.js';
 import {
-  applyWorkoutChange, commitWorkouts, parseStoredWorkouts, workoutLocks, READ_ONLY_MESSAGE, STORAGE_KEY,
+  applyWorkoutChange, createWorkoutStore, DiaryReadError,
   backupBlob, checkBackupSize, MAX_BACKUP_MIB,
 } from './storage.js';
 import { editorHTML, mountEditor, newBlock } from './editor.js';
@@ -57,19 +57,14 @@ const distanceLabel = value => value === null ? 'Без дистанции' : `$
 const app = document.querySelector('#app');
 const modalRoot = document.querySelector('#modal-root');
 const recordNotifier = createRecordNotifier();
+const store = createWorkoutStore();
 let today = dateKey();
 let workouts = [];
 let storageError = '';
-let storageSource;
+let storageRevision;
+let canRecover = false;
+let readSequence = 0;
 let saving = false;
-function loadDiary() {
-  // Keep the exact source for import confirmation, including a damaged backup.
-  storageSource = undefined;
-  storageSource = localStorage.getItem(STORAGE_KEY);
-  return parseStoredWorkouts(storageSource);
-}
-try { workouts = loadDiary(); }
-catch { storageError = 'Не удалось прочитать сохранённый дневник. Исходные данные не изменены. Откройте «Данные» для восстановления.'; }
 const routes = ['dashboard', 'diary', 'stats', 'achievements', 'month', 'year'];
 function currentRoute() {
   const target = location.hash.slice(1);
@@ -125,17 +120,19 @@ async function persist(change) {
   saving = true;
   try {
     dialogs.forEach(dialog => { dialog.inert = true; });
-    const saved = await commitWorkouts(localStorage, change);
+    let saved;
+    if (change.type === 'import') saved = await store.replaceAll(change.workouts, change.expectedRevision);
+    else if (change.after) saved = await store.saveWorkout(change.after, change.before);
+    else saved = await store.deleteWorkout(change.before);
+    ++readSequence;
     workouts = saved.workouts;
-    storageSource = saved.raw;
+    storageRevision = saved.revision;
     storageError = '';
+    canRecover = false;
     return saved.previous;
   } catch (error) {
     // A storage event can arrive after the rejection. Refresh the list, leaving the form intact.
-    if (recoverySource() !== storageSource) refreshDiary();
-    if (error.name === 'SecurityError' || error.name === 'NotAllowedError') {
-      throw new Error('Браузер запретил безопасную запись дневника. Изменения не сохранены. Проверьте разрешения сайта.');
-    }
+    await refreshDiary();
     throw error;
   } finally {
     saving = false;
@@ -175,6 +172,7 @@ function render({ revealWorkoutId } = {}) {
   const titles = { dashboard: ['МОЁ ПРОСТРАНСТВО', 'Хороший день для воды'], diary: ['МОЯ ИСТОРИЯ', 'Дневник тренировок'], stats: ['МОЙ ПРОГРЕСС', 'Каждый заплыв имеет значение'], achievements: ['МОЙ ПРОГРЕСС', 'Личные достижения'], month: ['МОЯ ИСТОРИЯ В ЦИФРАХ', 'Месяц в воде'], year: ['МОЯ ИСТОРИЯ В ЦИФРАХ', 'Год в воде'] };
   const isReport = view === 'month' || view === 'year';
   const activeNav = view === 'achievements' || isReport ? 'stats' : view;
+  const readOnlyMessage = !demo && !storageError && store.readOnlyMessage;
   app.innerHTML = `
     <a class="skip-link" href="#main">К содержимому</a>
     <aside class="sidebar">
@@ -188,7 +186,7 @@ function render({ revealWorkoutId } = {}) {
     <main id="main" class="${view === 'dashboard' ? 'journal-page' : view === 'diary' ? 'diary-page' : view === 'achievements' ? 'stats-page achievements-page' : view === 'month' ? 'stats-page monthly-page' : 'stats-page'}" tabindex="-1">
       ${demo ? `<div class="demo-banner"><span>${isReport ? 'Итоги рассчитаны по вашему дневнику. Демонстрационные записи здесь не используются.' : 'Вы смотрите пример. Эти записи не сохраняются в вашем дневнике.'}</span><button data-action="demo-off">Вернуться к моим данным ${icon('close')}</button></div>` : ''}
       ${storageError ? `<div class="error-banner" role="alert">${esc(storageError)} <button data-action="settings">Открыть данные</button></div>` : ''}
-      ${!demo && !storageError && !workoutLocks()?.request ? `<div class="error-banner" role="alert">${esc(READ_ONLY_MESSAGE)}</div>` : ''}
+      ${readOnlyMessage ? `<div class="error-banner" role="alert">${esc(readOnlyMessage)}</div>` : ''}
       ${legacyResultsNotice(workouts)}
       ${activeNav !== view ? `<a class="text-link achievements-back" href="#stats">${icon('left')}К статистике</a>` : ''}
       ${view === 'dashboard' ? journalHeader() : `<header class="page-header"><div><p class="eyebrow">${titles[view][0]}</p><h1>${titles[view][1]}<span class="title-dot">.</span></h1><p class="header-date">${view === 'diary' ? 'Место для больших дистанций и маленьких побед.' : view === 'achievements' ? 'Ваши лучшие результаты за всю историю, по сегодняшний день.' : view === 'month' ? 'Соберите пройденный путь в одну историю.' : view === 'year' ? 'Ваши дистанции и личные рекорды за календарный год.' : 'Замечайте изменения, наслаждайтесь процессом.'}</p></div>${isReport ? '' : `<button class="button primary" data-action="add">${icon('plus')}<span>Добавить тренировку</span></button>`}</header>`}
@@ -771,17 +769,12 @@ function confirmDelete(w) {
     catch (error) { const element = document.querySelector('#delete-error'); element.hidden = false; element.textContent = error.message; }
   });
 }
-function recoverySource() {
-  try { return localStorage.getItem(STORAGE_KEY); }
-  catch { return null; }
-}
 function backupControls(importing) {
   if (storageError) {
-    const available = Boolean(recoverySource());
     return `<p class="import-warning" role="alert">Не удалось прочитать существующий дневник. Обычный экспорт недоступен.
       ${importing ? 'При подтверждении импорта исходные данные будут заменены.' : ''}
-      ${available ? 'Перед заменой скачайте исходные данные для восстановления.' : 'Исходные данные недоступны для скачивания.'}</p>
-      ${available ? `<button class="text-link" data-action="export-raw">${icon('download')}Скачать исходник</button>` : ''}`;
+      ${canRecover ? 'Перед заменой скачайте исходные данные для восстановления.' : 'Исходные данные недоступны для скачивания.'}</p>
+      ${canRecover ? `<button class="text-link" data-action="export-raw">${icon('download')}Скачать исходник</button>` : ''}`;
   }
   if (importing) return `<button class="text-link" data-action="export">${icon('download')}Скачать текущий дневник перед заменой</button>`;
   const count = `${workouts.length} ${plural(workouts.length, 'запись', 'записи', 'записей')}`;
@@ -815,10 +808,10 @@ function showSettings() {
     const errorBox = document.querySelector('#import-error');
     try {
       checkBackupSize(file.size);
-      const expectedRaw = storageSource;
-      if (expectedRaw === undefined) throw new Error('Нет доступа к дневнику. Проверьте разрешения браузера и откройте приложение заново.');
+      const expectedRevision = storageRevision;
+      if (expectedRevision === undefined) throw new Error('Нет доступа к дневнику. Проверьте разрешения браузера и откройте приложение заново.');
       const pendingImport = parseBackup(await file.text(), today);
-      if (errorBox.isConnected) showImportPreview(pendingImport, expectedRaw);
+      if (errorBox.isConnected) showImportPreview(pendingImport, expectedRevision);
     } catch (error) { errorBox.textContent = error.message; errorBox.hidden = false; event.target.value = ''; }
   });
 }
@@ -839,9 +832,9 @@ function importSummary(entries) {
     <p>${range}</p><p class="import-distance">${unknown && unknown < entries.length ? 'Известная' : 'Общая'} дистанция</p>
     <strong>${unknown && unknown === entries.length ? 'Не указана' : distanceLabel(meters)}</strong>`;
 }
-function showImportPreview(pendingImport, expectedRaw) {
+function showImportPreview(pendingImport, expectedRevision) {
   const empty = pendingImport.length === 0;
-  const confirmEmpty = empty && (storageError || workouts.length > 0 || storageSource !== expectedRaw);
+  const confirmEmpty = empty && (storageError || workouts.length > 0 || storageRevision !== expectedRevision);
   openModal('Восстановить дневник?', `<p class="import-warning"><strong>Импорт полностью заменит текущий дневник.</strong> В нём останутся только тренировки из файла.</p>
     <div class="import-summary import-comparison">
       <section><h3>Текущий дневник</h3><div id="import-current">${importSummary(storageError ? null : workouts)}</div></section>
@@ -857,7 +850,7 @@ function showImportPreview(pendingImport, expectedRaw) {
   confirm.addEventListener('click', async () => {
     if (empty && (confirmEmpty || storageError || workouts.length) && !consent?.checked) return;
     try {
-      await persist({ type: 'import', workouts: pendingImport, expectedRaw });
+      await persist({ type: 'import', workouts: pendingImport, expectedRevision });
       filterMonth = ''; filterSearch = '';
       diaryLimit = DIARY_PAGE_SIZE;
       closeModal(); render(); toast('Дневник восстановлен из резервной копии');
@@ -896,7 +889,7 @@ document.addEventListener('toggle', ({ target }) => {
   const records = target.dataset.records ? new Set(target.dataset.records.split(' ')) : undefined;
   target.insertAdjacentHTML('beforeend', exerciseList(workout, records));
 }, true);
-document.addEventListener('click', event => {
+document.addEventListener('click', async event => {
   const target = event.target.closest('[data-action]');
   if (!target || target.disabled) return;
   const action = target.dataset.action;
@@ -936,11 +929,12 @@ document.addEventListener('click', event => {
   }
   else if (action === 'settings') showSettings();
   else if (action === 'export') {
-    // Another tab may have committed before its storage event reaches this one.
-    if (!demo && !storageError) refreshDiary();
     if (storageError) return toast('Не удалось прочитать дневник. Обычный экспорт недоступен.');
     try {
-      download(backupBlob(workouts), `nyrok-${demo ? 'example-' : ''}${today}.json`);
+      const example = demo;
+      const blob = example ? backupBlob(workouts) : await refreshDiary({ backup: true });
+      if (!blob) return toast('Не удалось прочитать дневник. Обычный экспорт недоступен.');
+      download(blob, `nyrok-${example ? 'example-' : ''}${today}.json`);
       toast('Резервная копия подготовлена');
     } catch (error) {
       const errorBox = modalRoot.querySelector('#import-error, #import-confirm-error');
@@ -949,9 +943,9 @@ document.addEventListener('click', event => {
     }
   }
   else if (action === 'export-raw') {
-    const raw = recoverySource();
-    if (!raw) return refreshBackupControls();
-    download(new Blob([raw], { type: 'application/json;charset=utf-8' }), `nyrok-recovery-${today}.json`);
+    const blob = await store.getRecoveryBackup();
+    if (!blob) { canRecover = false; return refreshBackupControls(); }
+    download(blob, `nyrok-recovery-${today}.json`);
   }
   else if (action === 'choose-import') document.querySelector('#import-file').click();
   else if (action === 'demo-on') { if (!demo) { realWorkouts = workouts; workouts = createDemo(today); demo = true; } closeModal(); render(); toast('Открыт пример. Ваш дневник не изменён.'); }
@@ -973,23 +967,41 @@ document.addEventListener('input', event => {
     updateDiaryResults(filterSearch ? 180 : 0);
   }
 });
-function refreshDiary() {
-  const previousSource = storageSource;
+async function refreshDiary({ initial = false, backup = false } = {}) {
+  const request = ++readSequence;
+  let current;
   try {
-    const updated = loadDiary();
-    if (!storageError && previousSource === storageSource) return;
-    if (demo) realWorkouts = updated; else workouts = updated;
+    current = await (backup ? store.getBackup() : store.getAll());
+  } catch (error) {
+    if (!(error instanceof DiaryReadError)) throw error;
+    current = error;
+  }
+  // A later read or a completed write takes precedence over a delayed response.
+  if (request !== readSequence) return;
+  const failed = current instanceof DiaryReadError;
+  if (!initial && failed === Boolean(storageError) && current.revision === storageRevision) return current.blob;
+  storageRevision = current.revision;
+  canRecover = failed && current.canRecover;
+  if (failed) {
+    storageError = initial
+      ? 'Не удалось прочитать сохранённый дневник. Исходные данные не изменены. Откройте «Данные» для восстановления.'
+      : 'Данные изменились в другой вкладке, но их не удалось прочитать. Откройте «Данные».';
+  } else {
+    if (demo) realWorkouts = current.workouts; else workouts = current.workouts;
     storageError = '';
-  } catch { storageError = 'Данные изменились в другой вкладке, но их не удалось прочитать. Откройте «Данные».'; }
+  }
   render();
-  refreshBackupControls();
-  if (!storageError && !saving) toast('Дневник обновлён в другой вкладке');
+  if (!initial) {
+    refreshBackupControls();
+    // Open dialogs must read the new snapshot only after the asynchronous refresh.
+    window.dispatchEvent(new Event('nyrok:diary-updated'));
+    if (!storageError && !saving) toast('Дневник обновлён в другой вкладке');
+  }
+  return current.blob;
 }
-window.addEventListener('storage', event => {
-  if (event.key === STORAGE_KEY || event.key === null) refreshDiary();
-});
+store.subscribe(() => refreshDiary());
+await refreshDiary({ initial: true });
 setInterval(() => {
   const now = dateKey();
   if (now !== today) { today = now; render(); }
 }, 30000);
-render();
