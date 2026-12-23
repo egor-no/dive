@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Session } from 'node:inspector/promises';
 import { backupJSON, validateWorkout } from '../src/domain.js';
-import { checkBackupSize, MAX_BACKUP_MIB, readWorkouts, STORAGE_KEY } from '../src/storage.js';
+import { checkBackupSize, MAX_BACKUP_MIB, MIGRATION_KEY, readWorkouts, STORAGE_KEY } from '../src/storage.js';
 import { diaryDisclosure } from './diary-disclosure.js';
 
 const damaged = '  {"version":4,"workouts":[{"title":"Заплыв"\n';
@@ -18,6 +18,7 @@ async function openSettings(t, initial, { webLocks = true, searchTimers = false 
   const storage = {
     raw: initial,
     getItem(key) {
+      if (key === MIGRATION_KEY) return null;
       assert.equal(key, STORAGE_KEY);
       if (this.raw instanceof Error) throw this.raw;
       return this.raw;

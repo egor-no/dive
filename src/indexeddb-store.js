@@ -1,4 +1,4 @@
-import { backupJSON, MAX_WORKOUTS, normalizeLegacyResultMode, validateWorkout } from './domain.js';
+import { backupJSON, MAX_WORKOUTS, normalizeLegacyResultMode, parseBackup, validateWorkout } from './domain.js';
 import { applyWorkoutChange, backupBlob, DiaryReadError, prepareDiaryWrite } from './storage.js';
 
 // Database schema version, independent of the JSON backup version.
@@ -30,24 +30,28 @@ function openDatabase(factory, name) {
 
 // Both stores share the transaction scope. Queue writes synchronously in the
 // last read callback, while IndexedDB still considers the transaction active.
-function transact(db, mode, action) {
+function transact(db, mode, action, verify) {
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(['workouts', 'meta'], mode);
+    // Ask for durable commit before the migration can become authoritative.
+    const tx = db.transaction(['workouts', 'meta'], mode, verify ? { durability: 'strict' } : undefined);
     let result, failure;
     tx.oncomplete = () => resolve(result);
     tx.onabort = () => reject(failure ?? tx.error ?? new Error('Транзакция прервана. Изменения не сохранены.'));
     const records = tx.objectStore('workouts');
     const meta = tx.objectStore('meta');
-    const rows = records.getAll();
-    const state = meta.get('diary');
-    state.onsuccess = () => {
-      try {
-        result = action(rows.result, state.result, records, meta);
-      } catch (error) {
-        failure = error;
-        tx.abort();
-      }
-    };
+    function read(callback) {
+      const rows = records.getAll();
+      const state = meta.get('diary');
+      state.onsuccess = () => {
+        try { callback(rows.result, state.result); }
+        catch (error) { failure = error; tx.abort(); }
+      };
+    }
+    read((rows, state) => {
+      result = action(rows, state, records, meta);
+      // A mismatch must abort the same transaction that inserted the records.
+      if (verify) read(verify);
+    });
   });
 }
 
@@ -66,14 +70,31 @@ function orderedRows(rows, state) {
   });
 }
 
+// Validation constructs new objects. Keep additional JSON fields on migrated
+// records, including nested block, exercise and result metadata.
+function retainExtras(source, target) {
+  if (!source || !target || typeof source !== 'object' || typeof target !== 'object') return;
+  for (const [key, value] of Object.entries(source)) {
+    if (Object.hasOwn(target, key)) retainExtras(value, target[key]);
+    else Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+  }
+}
+
+function readLegacyRow(row, version) {
+  return parseBackup(JSON.stringify({ version, workouts: [row] }))[0];
+}
+
 function snapshot(rows, state) {
   try {
     if (rows.length > MAX_WORKOUTS || (state !== undefined && (typeof state?.revision !== 'string' || !state.revision))) {
       throw new Error('Некорректные данные дневника.');
     }
+    const legacy = new Set(state?.legacyIds);
     const workouts = orderedRows(rows, state).map(row => {
+      if (legacy.has(row.id)) return readLegacyRow(row, state.legacyVersion);
       const workout = validateWorkout(row);
       for (const block of workout.blocks) block.exercises = block.exercises.map(normalizeLegacyResultMode);
+      if (state.migrationId) retainExtras(row, workout);
       return workout;
     });
     return { workouts, revision: state?.revision ?? null };
@@ -84,15 +105,62 @@ function snapshot(rows, state) {
   }
 }
 
+const DEFAULT_NAME = 'nyrok.workouts';
+
+// Called only while holding the source diary's exclusive lock. Raw records
+// (including v1/v2) are copied verbatim. Validate both raw and application views.
+export async function copyDiaryToEmptyDatabase({ name = DEFAULT_NAME, getFactory = () => globalThis.indexedDB },
+  source, expected, migrationId, checkSource, markPending) {
+  const original = JSON.stringify(source.workouts);
+  if (source.version >= 3) retainExtras(source.workouts, expected);
+  backupBlob(expected);
+  const expectedView = JSON.stringify(expected);
+  const verify = (rows, state) => {
+    checkSource();
+    if (state?.migrationId !== migrationId || JSON.stringify(orderedRows(rows, state)) !== original ||
+        JSON.stringify(snapshot(rows, state).workouts) !== expectedView) {
+      throw new Error('Содержимое IndexedDB не совпадает с исходным дневником. Перенос не подтверждён.');
+    }
+  };
+  const db = await openDatabase(getFactory(), name);
+  try {
+    await transact(db, 'readwrite', (rows, state, records, meta) => {
+      checkSource();
+      if (state?.migrationId === migrationId) return; // Interrupted after commit. Verify only.
+      if (state !== undefined || rows.length) throw new Error('В IndexedDB уже есть дневник. Перезапись запрещена.');
+      const order = source.workouts.map(item => item.id);
+      const next = { revision: crypto.randomUUID(), order, migrationId };
+      if (source.version < 3) {
+        next.legacyVersion = source.version;
+        next.legacyIds = order;
+      }
+      for (const workout of source.workouts) records.add(workout);
+      meta.add(next, 'diary');
+    }, (rows, state) => {
+      verify(rows, state);
+      markPending();
+    });
+    // Re-read committed data before switching the active backend.
+    await transact(db, 'readonly', verify);
+  } finally { db.close(); }
+}
+
 /** Same contract as createWorkoutStore. Opening a connection is lazy. */
-export function createIndexedDBWorkoutStore({ name = 'nyrok.workouts', getFactory = () => globalThis.indexedDB } = {}) {
+export function createIndexedDBWorkoutStore({ name = DEFAULT_NAME, getFactory = () => globalThis.indexedDB, migrationId } = {}) {
   let channel;
   const listeners = new Set();
   const channelName = `nyrok:diary:${name}`;
 
   async function run(mode, action) {
     const db = await openDatabase(getFactory(), name);
-    try { return await transact(db, mode, action); }
+    try {
+      return await transact(db, mode, (rows, state, records, meta) => {
+        if (migrationId && state?.migrationId !== migrationId) {
+          throw new DiaryReadError(new Error('Не найдена перенесённая база дневника.'));
+        }
+        return action(rows, state, records, meta);
+      });
+    }
     finally { db.close(); }
   }
 
@@ -130,6 +198,10 @@ export function createIndexedDBWorkoutStore({ name = 'nyrok.workouts', getFactor
         }
         const next = replacing ? change.workouts : applyWorkoutChange(current.workouts, change);
         const { workouts } = prepareDiaryWrite(next);
+        if (state?.migrationId) {
+          retainExtras(next, workouts);
+          backupBlob(workouts);
+        }
         const revision = crypto.randomUUID();
         if (replacing) {
           records.clear();
@@ -139,7 +211,13 @@ export function createIndexedDBWorkoutStore({ name = 'nyrok.workouts', getFactor
         } else {
           records.delete(change.before.id);
         }
-        meta.put({ revision, order: workouts.map(item => item.id) }, 'diary');
+        const updated = { revision, order: workouts.map(item => item.id) };
+        if (state?.migrationId) updated.migrationId = state.migrationId;
+        if (!replacing && state?.legacyIds) {
+          updated.legacyVersion = state.legacyVersion;
+          updated.legacyIds = state.legacyIds.filter(id => id !== change.before?.id);
+        }
+        meta.put(updated, 'diary');
         return { workouts, revision, previous: replacing ? undefined : current.workouts };
       });
     } catch (error) {
@@ -180,6 +258,15 @@ export function createIndexedDBWorkoutStore({ name = 'nyrok.workouts', getFactor
           let source;
           try { source = orderedRows(rows, state); }
           catch { source = rows; } // A broken index must not hide surviving records.
+          if (state?.legacyIds?.length) {
+            // A mixed store cannot label v1/v2 rows as v4 in a recovery file.
+            const legacy = new Set(state.legacyIds);
+            source = source.map(row => {
+              if (!legacy.has(row.id)) return row;
+              try { return readLegacyRow(row, state.legacyVersion); }
+              catch { return row; } // Keep even unreadable source records for manual recovery.
+            });
+          }
           return new Blob([backupJSON(source)], { type: 'application/json;charset=utf-8' });
         });
       } catch { return null; }

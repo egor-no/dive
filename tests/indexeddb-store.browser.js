@@ -1,6 +1,7 @@
 import { createIndexedDBWorkoutStore } from '../src/indexeddb-store.js';
-import { parseBackup, validateWorkout } from '../src/domain.js';
-import { DiaryReadError } from '../src/storage.js';
+import { backupJSON, parseBackup, validateWorkout } from '../src/domain.js';
+import { DiaryReadError, MIGRATION_KEY, STORAGE_KEY } from '../src/storage.js';
+import { createDiaryStore, migrateToIndexedDB } from '../src/diary-migration.js';
 
 const workout = id => validateWorkout({
   id, date: '2020-02-03', createdAt: '2020-02-03T10:00:00Z', title: 'Серия', comment: '',
@@ -14,6 +15,19 @@ function fixture() {
   const name = 'nyrok-test-' + crypto.randomUUID();
   const open = () => createIndexedDBWorkoutStore({ name });
   return { name, open, first: open(), second: open() };
+}
+// Each scenario uses a distinct namespace inside the temporary browser profile.
+function migrationFixture(source = backupJSON([a, b])) {
+  const { name, first } = fixture();
+  const storage = {
+    getItem: key => localStorage.getItem(name + ':' + key),
+    setItem: (key, value) => localStorage.setItem(name + ':' + key, value),
+  };
+  if (source !== null) storage.setItem(STORAGE_KEY, source);
+  const options = { name, getStorage: () => storage };
+  return { name, storage, target: first, options, migrate: () => migrateToIndexedDB(options),
+    open: () => createDiaryStore(options), source: () => storage.getItem(STORAGE_KEY),
+    marker: () => storage.getItem(MIGRATION_KEY) };
 }
 function equal(actual, expected) {
   if (JSON.stringify(actual) !== JSON.stringify(expected)) {
@@ -53,6 +67,210 @@ async function intercept(method, handler, run, proto = IDBObjectStore.prototype)
 }
 
 export const cases = {
+  async 'startup does not migrate, explicit copy matches all fields, nested extras and order'() {
+    const entry = structuredClone(a);
+    entry.createdAt = '2020-02-03T13:00:00+03:00';
+    entry.comment = 'Длинная серия';
+    entry.legacy = { manualDurationCs: 120035 };
+    entry.extra = { note: 'Данные расширения', flags: [true, false, null] };
+    const block = entry.blocks[0], exercise = block.exercises[0];
+    block.favorite = true;
+    block.favoriteName = 'Серия';
+    block.restBetweenCs = 1050;
+    exercise.favoriteName = 'В ластах';
+    exercise.results.push({ id: 'first', round: 1, repeat: 1, timeCs: 3899 });
+    exercise.results[0].extra = { original: '0:38.71' };
+    const original = backupJSON([entry, b]);
+    const f = migrationFixture(original);
+    const local = createDiaryStore({ ...f.options, getFactory() { throw new Error('Unexpected database open'); } });
+    equal((await local.getAll()).workouts, parseBackup(original));
+    equal(f.marker(), null);
+    equal(await f.migrate(), { status: 'migrated', count: 2 });
+    equal(f.source(), original);
+    equal(await raw(f.name, records => records.getAll()), [b, entry]);
+    const migrated = await f.open().getAll();
+    equal(migrated.workouts, [entry, b]);
+    equal(JSON.parse(await (await f.open().getBackup()).blob.text()).workouts, [entry, b]);
+    equal(await f.migrate(), { status: 'already-migrated', count: 2 });
+    equal(await f.open().getAll(), migrated);
+    await rejects(local.saveWorkout(workout('old-tab')), /заблокирована/);
+    await rejects(local.getBackup(), /прочитать/);
+    equal(f.source(), original);
+  },
+  async 'v1 and v3 retain raw historical fields and use the established normalization on read'() {
+    const timed = { id: 'v1', date: a.date, createdAt: a.createdAt, type: 'timed', distance: 100,
+      duration: 108, style: 'freestyle', comment: 'Первая тренировка' };
+    const rounds = structuredClone(a);
+    const exercise = rounds.blocks[0].exercises[0];
+    delete exercise.repeats;
+    exercise.resultMode = 'rounds';
+    delete exercise.results[0].repeat;
+    for (const [version, entry] of [[1, timed], [3, rounds]]) {
+      const source = JSON.stringify({ version, workouts: [entry] });
+      const f = migrationFixture(source);
+      await f.migrate();
+      equal(f.source(), source);
+      equal(await raw(f.name, records => records.getAll()), [entry]);
+      equal((await f.open().getAll()).workouts, parseBackup(source));
+    }
+  },
+  async 'v2 data stays exact on disk and reads with the original legacy result IDs and times'() {
+    const old = { id: 'old', date: a.date, createdAt: a.createdAt, title: 'До обновления', comment: '',
+      distance: null, duration: 360, style: '', exercises: [{ id: 'swim', distance: 100, style: 'freestyle',
+        description: 'Разминка', timed: true, duration: 95, result: 91 }] };
+    const original = JSON.stringify({ version: 2, workouts: [old] });
+    const f = migrationFixture(original);
+    await f.migrate();
+    equal(await raw(f.name, records => records.getAll()), [old]);
+    const [expected] = parseBackup(original);
+    equal((await f.open().getAll()).workouts, [expected]);
+    await f.open().saveWorkout(a);
+    equal(parseBackup(await (await f.open().getRecoveryBackup()).text()), [expected, a]);
+    await f.open().saveWorkout({ ...expected, title: 'После обновления' }, expected);
+    equal((await f.open().getAll()).workouts, [{ ...expected, title: 'После обновления' }, a]);
+    equal(f.source(), original);
+  },
+  async 'invalid JSON, duplicate IDs and invalid times never start a transfer'() {
+    const invalid = structuredClone(a);
+    invalid.blocks[0].exercises[0].results[0].timeCs = -1;
+    for (const source of ['{', backupJSON([a, a]), backupJSON([invalid])]) {
+      const f = migrationFixture(source);
+      await rejects(f.migrate(), /JSON|идентификатор|Результат/);
+      equal(f.source(), source);
+      equal(f.marker(), null);
+      equal((await f.target.getAll()).revision, null);
+    }
+    equal((await migrationFixture(null).migrate()).status, 'no-source');
+  },
+  async 'existing databases are never replaced, even if intentionally emptied'() {
+    const f = migrationFixture();
+    await f.target.saveWorkout(b);
+    const before = await f.target.getAll();
+    await rejects(f.migrate(), /Перезапись запрещена/);
+    equal(await f.target.getAll(), before);
+    await f.target.deleteWorkout(b);
+    const emptied = await f.target.getAll();
+    await rejects(f.migrate(), /Перезапись запрещена/);
+    equal(await f.target.getAll(), emptied);
+    equal(f.marker(), null);
+  },
+  async 'interruption after an insert rolls back all rows and retry is safe'() {
+    const f = migrationFixture();
+    const original = f.source();
+    await intercept('add', (store, add, ...args) => {
+      const req = add(...args);
+      if (store.name === 'workouts') req.onsuccess = () => store.transaction.abort();
+      return req;
+    }, () => rejects(f.migrate(), /прервана/));
+    equal(await f.target.getAll(), { workouts: [], revision: null });
+    equal(f.marker(), null);
+    equal(f.source(), original);
+    await f.migrate();
+    equal((await f.open().getAll()).workouts, [a, b]);
+  },
+  async 'abort after setting pending but before commit can be retried without any partial diary'() {
+    const f = migrationFixture();
+    const set = f.storage.setItem;
+    let writer;
+    await intercept('add', (store, add, ...args) => {
+      writer = store.transaction;
+      return add(...args);
+    }, async () => {
+      f.storage.setItem = (key, value) => {
+        set(key, value);
+        if (value.startsWith('pending:')) writer.abort();
+      };
+      await rejects(f.migrate(), /прервана/);
+    });
+    equal(f.marker().startsWith('pending:'), true);
+    equal(await f.target.getAll(), { workouts: [], revision: null });
+    await rejects(f.open().getAll(), /прочитать/);
+    f.storage.setItem = set;
+    await f.migrate();
+    equal((await f.open().getAll()).workouts, [a, b]);
+  },
+  async 'interruption after commit resumes by verification without reinserting rows'() {
+    const f = migrationFixture();
+    const set = f.storage.setItem;
+    f.storage.setItem = (key, value) => {
+      if (value.startsWith('active:')) throw new DOMException('Interrupted', 'QuotaExceededError');
+      set(key, value);
+    };
+    await rejects(f.migrate(), /Interrupted/);
+    equal(f.marker().startsWith('pending:'), true);
+    const committed = await f.target.getAll();
+    equal(committed.workouts, [a, b]);
+    await rejects(f.open().getAll(), /прочитать/);
+    f.storage.setItem = set;
+    await intercept('add', () => { throw new Error('Unexpected reinsert'); }, f.migrate);
+    equal(await f.open().getAll(), committed);
+  },
+  async 'a one-centisecond difference in an inserted row aborts the migration'() {
+    const f = migrationFixture();
+    await intercept('add', (store, add, row, ...args) => {
+      const copy = structuredClone(row);
+      if (store.name === 'workouts') copy.blocks[0].exercises[0].results[0].timeCs++;
+      return add(copy, ...args);
+    }, () => rejects(f.migrate(), /не совпадает/));
+    equal(await f.target.getAll(), { workouts: [], revision: null });
+    equal(f.marker(), null);
+  },
+  async 'concurrent migration and a queued local writer cannot duplicate or overwrite a transfer'() {
+    const f = migrationFixture();
+    const local = f.open();
+    const original = f.source();
+    const [one, two, write] = await Promise.allSettled([f.migrate(), f.migrate(), local.saveWorkout(workout('next'))]);
+    equal([one.value.status, two.value.status], ['migrated', 'already-migrated']);
+    equal(write.status, 'rejected');
+    equal(write.reason.message.includes('заблокирована'), true);
+    equal(f.source(), original);
+    equal((await f.open().getAll()).workouts, [a, b]);
+  },
+  async 'a source modified outside the lock before verification cancels the copy'() {
+    const f = migrationFixture();
+    const changed = backupJSON([b]);
+    await intercept('add', (store, add, ...args) => {
+      const req = add(...args);
+      if (store.name === 'workouts') req.onsuccess = () => f.storage.setItem(STORAGE_KEY, changed);
+      return req;
+    }, () => rejects(f.migrate(), /другой вкладке/));
+    equal(f.source(), changed);
+    equal(f.marker(), null);
+    equal((await f.target.getAll()).revision, null);
+    await f.migrate();
+    equal((await f.open().getAll()).workouts, [b]);
+  },
+  async 'no locks, denied access and open errors cannot activate a new backend'() {
+    const f = migrationFixture();
+    const original = f.source();
+    await rejects(migrateToIndexedDB({ ...f.options, getLocks: () => null }), /Web Locks/);
+    await rejects(migrateToIndexedDB({ ...f.options, getFactory() { throw new Error('Denied'); } }), /Denied/);
+    await rejects(migrateToIndexedDB({ ...f.options, getStorage() { throw new Error('No access'); } }), /No access/);
+    equal(f.marker(), null);
+    equal(f.source(), original);
+    equal((await f.open().getAll()).workouts, [a, b]);
+  },
+  async 'active empty, unavailable or missing IndexedDB never falls back to the old diary'() {
+    const f = migrationFixture();
+    const original = f.source();
+    await f.migrate();
+    const db = f.open();
+    await db.replaceAll([], (await db.getAll()).revision);
+    equal(await f.migrate(), { status: 'already-migrated', count: 0 });
+    equal((await f.open().getAll()).workouts, []);
+    const denied = createDiaryStore({ ...f.options, getFactory() { throw new Error('Denied'); } });
+    await rejects(denied.getAll(), /прочитать/);
+    await rejects(denied.getBackup(), /прочитать/);
+    await new Promise((resolve, reject) => {
+      const drop = indexedDB.deleteDatabase(f.name);
+      drop.onsuccess = resolve;
+      drop.onerror = () => reject(drop.error);
+    });
+    await rejects(f.migrate(), /прочитать/);
+    await rejects(f.open().getAll(), /прочитать/);
+    await rejects(f.open().saveWorkout(a), /прочитать/);
+    equal(f.source(), original);
+  },
   async 'v1 stores individual workouts by ID, preserves order and returns previous data'() {
     const { name, first, open } = fixture();
     const empty = await first.getAll();

@@ -1,5 +1,13 @@
 import { backupJSON, parseBackup, MAX_WORKOUTS, validateWorkout } from './domain.js';
 export const STORAGE_KEY = 'nyrok.workouts.v1';
+export const MIGRATION_KEY = STORAGE_KEY + '.indexeddb';
+
+// Also checked inside the lock: an old tab may already be waiting to save.
+function requireLocalDiary(storage) {
+  if (storage.getItem(MIGRATION_KEY) !== null) {
+    throw new Error('Дневник переносится или уже перенесён в IndexedDB. Запись в прежнее хранилище заблокирована.');
+  }
+}
 export const MAX_BACKUP_MIB = 32;
 const MAX_BACKUP_BYTES = MAX_BACKUP_MIB * 1024 * 1024;
 export const READ_ONLY_MESSAGE = 'Без Web Locks доступны только чтение и экспорт дневника. Для сохранения откройте приложение через HTTPS или localhost в браузере с поддержкой Web Locks.';
@@ -86,6 +94,7 @@ export function applyWorkoutChange(current, { before, after }) {
 export async function commitWorkouts(storage, change, locks = workoutLocks()) {
   if (!locks?.request) throw new Error(READ_ONLY_MESSAGE);
   return locks.request(STORAGE_KEY, { mode: 'exclusive' }, () => {
+    requireLocalDiary(storage);
     const raw = storage.getItem(STORAGE_KEY);
     if (change.type === 'import') {
       // A confirmed recovery may replace even an unreadable diary, but only the one previewed.
@@ -124,7 +133,9 @@ export function createWorkoutStore({
   function snapshot() {
     let revision;
     try {
-      revision = getStorage().getItem(STORAGE_KEY);
+      const storage = getStorage();
+      requireLocalDiary(storage);
+      revision = storage.getItem(STORAGE_KEY);
       return { workouts: parseStoredWorkouts(revision), revision };
     } catch (error) {
       throw new DiaryReadError(error, revision);
@@ -164,13 +175,17 @@ export function createWorkoutStore({
     },
     async getRecoveryBackup() {
       let raw;
-      try { raw = getStorage().getItem(STORAGE_KEY); }
+      try {
+        const storage = getStorage();
+        requireLocalDiary(storage);
+        raw = storage.getItem(STORAGE_KEY);
+      }
       catch { return null; }
       return raw ? new Blob([raw], { type: 'application/json;charset=utf-8' }) : null;
     },
     subscribe(listener) {
       const onChange = event => {
-        if (event.key === STORAGE_KEY || event.key === null) return listener();
+        if (event.key === STORAGE_KEY || event.key === MIGRATION_KEY || event.key === null) return listener();
       };
       events.addEventListener('storage', onChange);
       return () => events.removeEventListener('storage', onChange);

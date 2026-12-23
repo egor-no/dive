@@ -7,6 +7,7 @@ import { monthlyReport } from '../src/monthly-summary.js';
 import { yearlyReport } from '../src/yearly-summary.js';
 import { workoutCardData } from '../src/workout-card.js';
 import { diaryDisclosure } from './diary-disclosure.js';
+import { STORAGE_KEY } from '../src/storage.js';
 
 const swim = (id, date, timeCs) => validateWorkout({
   id, date, createdAt: date + 'T10:00:00Z', title: id, comment: '',
@@ -75,7 +76,7 @@ test('dashboard and diary keep future entries visible only in the calendar and d
   };
   const location = { hash: '#dashboard' };
   let raw = backupJSON(entries);
-  const localStorage = { getItem: () => raw };
+  const localStorage = { getItem: key => key === STORAGE_KEY ? raw : null };
   for (const [key, value] of Object.entries({ document, location, localStorage, window: { addEventListener() {} } })) {
     const original = Object.getOwnPropertyDescriptor(globalThis, key);
     Object.defineProperty(globalThis, key, { value, configurable: true });

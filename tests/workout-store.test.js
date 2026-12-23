@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { backupJSON, validateWorkout } from '../src/domain.js';
-import { createWorkoutStore, DiaryReadError, STORAGE_KEY } from '../src/storage.js';
+import { createWorkoutStore, DiaryReadError, MIGRATION_KEY, STORAGE_KEY } from '../src/storage.js';
 
 const workout = id => validateWorkout({
   id, date: '2020-02-03', createdAt: '2020-02-03T10:00:00Z', title: 'Серия', comment: '',
@@ -15,7 +15,7 @@ function fixture(raw = null) {
   let queue = Promise.resolve(), locked = false;
   const storage = {
     raw, writes: 0,
-    getItem(key) { assert.equal(key, STORAGE_KEY); return this.raw; },
+    getItem(key) { if (key === MIGRATION_KEY) return null; assert.equal(key, STORAGE_KEY); return this.raw; },
     setItem(key, value) {
       assert.equal(key, STORAGE_KEY);
       assert.equal(locked, true);

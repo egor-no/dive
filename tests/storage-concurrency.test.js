@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { backupJSON, validateWorkout } from '../src/domain.js';
-import { commitWorkouts, STORAGE_KEY } from '../src/storage.js';
+import { commitWorkouts, MIGRATION_KEY, STORAGE_KEY } from '../src/storage.js';
 
 const workout = id => validateWorkout({ id, date: '2026-01-01', title: '', comment: '', blocks: [],
   distance: 500, createdAt: '2026-01-01T10:00:00Z' });
@@ -24,7 +24,7 @@ function diary(initial = null) {
   };
   const storage = {
     raw: initial, writes: 0,
-    getItem(key) { assert.equal(key, STORAGE_KEY); assert.ok(locked); return this.raw; },
+    getItem(key) { assert.ok(locked); if (key === MIGRATION_KEY) return null; assert.equal(key, STORAGE_KEY); return this.raw; },
     setItem(key, value) { assert.equal(key, STORAGE_KEY); assert.ok(locked); this.raw = value; this.writes++; },
   };
   return { storage, save: change => commitWorkouts(storage, change, locks) };
@@ -111,7 +111,10 @@ test('unreadable data and a change during validation both prevent a write', asyn
   await assert.rejects(save({ after: workout('a') }), /JSON/);
   assert.equal(storage.raw, 'broken');
   const other = backupJSON([workout('b')]);
-  storage.getItem = () => { const current = storage.raw; storage.raw = other; return current; };
+  storage.getItem = key => {
+    if (key === MIGRATION_KEY) return null;
+    const current = storage.raw; storage.raw = other; return current;
+  };
   storage.raw = null;
   await assert.rejects(save({ after: workout('a') }), /другой вкладке/);
   assert.equal(storage.raw, other);

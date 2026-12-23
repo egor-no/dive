@@ -1,5 +1,5 @@
 // Opt in with NYROK_TEST_BROWSER pointing to Edge or Chromium. Node has no
-// native IndexedDB. Serve only the test module and its three dependencies.
+// native IndexedDB. Serve only the test module and its dependencies.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -13,7 +13,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 const browser = process.env.NYROK_TEST_BROWSER;
 test('IndexedDB workout store', { skip: !browser && 'Set NYROK_TEST_BROWSER to run in an isolated browser' }, async t => {
   const modules = new Map();
-  for (const file of ['src/storage.js', 'src/domain.js', 'src/indexeddb-store.js', 'tests/indexeddb-store.browser.js']) {
+  for (const file of ['src/storage.js', 'src/domain.js', 'src/indexeddb-store.js', 'src/diary-migration.js', 'tests/indexeddb-store.browser.js']) {
     modules.set('/' + file, await readFile(new URL('../' + file, import.meta.url)));
   }
   // Hold the page load until the tests finish so --dump-dom exits by itself,

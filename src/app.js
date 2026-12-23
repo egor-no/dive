@@ -13,9 +13,10 @@ import { summaryAnnouncementMonth } from './monthly-summary.js';
 import { canShareWorkout } from './workout-card.js';
 import { workoutShareHTML, mountWorkoutShare } from './workout-share.js';
 import {
-  applyWorkoutChange, createWorkoutStore, DiaryReadError,
+  applyWorkoutChange, DiaryReadError,
   backupBlob, checkBackupSize, MAX_BACKUP_MIB,
 } from './storage.js';
+import { createDiaryStore } from './diary-migration.js';
 import { editorHTML, mountEditor, newBlock } from './editor.js';
 import { updateLibraryFavorite } from './favorites.js';
 import { openFavoriteLibrary } from './favorites-ui.js';
@@ -57,7 +58,7 @@ const distanceLabel = value => value === null ? 'Без дистанции' : `$
 const app = document.querySelector('#app');
 const modalRoot = document.querySelector('#modal-root');
 const recordNotifier = createRecordNotifier();
-const store = createWorkoutStore();
+const store = createDiaryStore();
 let today = dateKey();
 let workouts = [];
 let storageError = '';
