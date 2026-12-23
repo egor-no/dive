@@ -1,0 +1,74 @@
+// Opt in with NYROK_TEST_BROWSER pointing to Edge or Chromium. Node has no
+// native IndexedDB. Serve only the test module and its three dependencies.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+
+const browser = process.env.NYROK_TEST_BROWSER;
+test('IndexedDB workout store', { skip: !browser && 'Set NYROK_TEST_BROWSER to run in an isolated browser' }, async t => {
+  const modules = new Map();
+  for (const file of ['src/storage.js', 'src/domain.js', 'src/indexeddb-store.js', 'tests/indexeddb-store.browser.js']) {
+    modules.set('/' + file, await readFile(new URL('../' + file, import.meta.url)));
+  }
+  // Hold the page load until the tests finish so --dump-dom exits by itself,
+  // including on Windows where Edge may restart in another process.
+  const page = `<!doctype html><meta charset="utf-8"><img src="/wait"><script type="module">
+    const results = [];
+    try {
+      const { cases } = await import('/tests/indexeddb-store.browser.js');
+      for (const [name, run] of Object.entries(cases)) {
+        try { await run(); results.push({ name }); }
+        catch (error) { results.push({ name, error: String(error.stack || error) }); }
+      }
+    } catch (error) { results.push({ name: 'load', error: String(error) }); }
+    await fetch('/results', { method: 'POST', body: JSON.stringify(results) });
+  </script>`;
+  const temp = resolve(tmpdir());
+  const profile = await mkdtemp(join(temp, 'nyrok-idb-test-'));
+  let child, server, timeout, pending;
+  t.after(async () => {
+    clearTimeout(timeout);
+    server.close();
+    server.closeAllConnections();
+    await delay(1200);
+    if (child?.pid && child.exitCode === null && child.signalCode === null) {
+      const exit = once(child, 'exit');
+      child.kill();
+      await exit;
+    }
+    if (dirname(profile) === temp && profile.startsWith(join(temp, 'nyrok-idb-test-'))) {
+      await rm(profile, { recursive: true, force: true, maxRetries: 6, retryDelay: 200 });
+    }
+  });
+  const results = await new Promise((done, fail) => {
+    server = createServer(async (req, res) => {
+      if (req.url === '/') return res.writeHead(200, { 'Content-Type': 'text/html' }).end(page);
+      if (req.url === '/wait') { pending = res; return; }
+      if (modules.has(req.url)) return res.writeHead(200, { 'Content-Type': 'text/javascript' }).end(modules.get(req.url));
+      if (req.url !== '/results' || req.method !== 'POST') return res.writeHead(404).end();
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      res.end();
+      pending?.writeHead(204).end();
+      done(body);
+    });
+    server.on('error', fail);
+    server.listen(0, '127.0.0.1', () => {
+      child = spawn(browser, ['--headless=new', '--dump-dom', '--no-first-run', '--no-default-browser-check',
+        '--disable-background-networking', '--disable-sync', '--disable-extensions', '--disable-gpu',
+        '--user-data-dir=' + profile, 'http://127.0.0.1:' + server.address().port], { windowsHide: true, stdio: 'ignore' });
+      timeout = setTimeout(() => fail(new Error('IndexedDB test timeout')), 45000);
+      child.on('error', fail);
+      child.on('exit', code => { if (code) fail(new Error('Browser exited before reporting: ' + code)); });
+    });
+  });
+  const checks = JSON.parse(results);
+  assert.ok(checks.length);
+  for (const check of checks) await t.test(check.name, () => assert.ifError(check.error));
+});

@@ -36,8 +36,8 @@ function sameDiary(raw, expected) {
   catch { return false; }
 }
 
-// Low-level writer. All application writes go through commitWorkouts.
-export function writeWorkouts(storage, workouts, expectedRaw) {
+// Both backends must accept only diaries that can be exported and restored.
+export function prepareDiaryWrite(workouts) {
   if (workouts.length > MAX_WORKOUTS) throw new Error('Дневник вмещает до 10 000 записей. Экспортируйте резервную копию.');
   const normalized = workouts.map(workout => validateWorkout(workout));
   const ids = new Set(normalized.map(workout => workout.id));
@@ -46,6 +46,12 @@ export function writeWorkouts(storage, workouts, expectedRaw) {
   // Skip building a second copy for small diaries. The v4 format fits well within
   // 8 bytes per compact UTF-16 unit: up to 3 for UTF-8 plus under 3 for ASCII indentation.
   if (raw.length > MAX_BACKUP_BYTES / 8) backupBlob(normalized);
+  return { workouts: normalized, raw };
+}
+
+// Low-level localStorage writer. All localStorage writes go through commitWorkouts.
+export function writeWorkouts(storage, workouts, expectedRaw) {
+  const { workouts: normalized, raw } = prepareDiaryWrite(workouts);
   // This last check can detect an outside writer, but cannot replace the exclusive lock.
   if (expectedRaw !== undefined && !sameDiary(storage.getItem(STORAGE_KEY), expectedRaw)) {
     throw new Error('Дневник изменился в другой вкладке во время сохранения. Изменения не записаны. Проверьте актуальные данные.');
