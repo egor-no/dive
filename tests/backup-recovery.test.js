@@ -4,6 +4,7 @@ import { Session } from 'node:inspector/promises';
 import { backupJSON, validateWorkout } from '../src/domain.js';
 import { checkBackupSize, MAX_BACKUP_MIB, MIGRATION_KEY, readWorkouts, STORAGE_KEY } from '../src/storage.js';
 import { diaryDisclosure } from './diary-disclosure.js';
+import { isolatedSnapshots } from './isolated-snapshots.js';
 
 const damaged = '  {"version":4,"workouts":[{"title":"Заплыв"\n';
 const workout = { id: 'swim', date: '2020-01-01', createdAt: '2020-01-01T10:00:00Z',
@@ -61,7 +62,7 @@ async function openSettings(t, initial, { webLocks = true, searchTimers = false 
     locked = true;
     try { return await task(); } finally { locked = false; }
   } } } : {};
-  for (const [key, value] of Object.entries({ document, window, navigator, location: { hash: '#diary' }, localStorage: storage })) {
+  for (const [key, value] of Object.entries({ document, window, navigator, location: { hash: '#diary' }, localStorage: storage, indexedDB: isolatedSnapshots() })) {
     const original = Object.getOwnPropertyDescriptor(globalThis, key);
     Object.defineProperty(globalThis, key, { value, configurable: true });
     t.after(() => { if (original) Object.defineProperty(globalThis, key, original); else delete globalThis[key]; });
@@ -574,6 +575,25 @@ test('import compares all saved dates and known distances and offers the current
   await ui.click('export');
   assert.deepEqual(JSON.parse(await ui.downloads[0].blob.text()).workouts, current);
   assert.deepEqual(ui.writes, []);
+});
+
+test('settings show a snapshot preview and restore only after confirmation', async t => {
+  const ui = await openSettings(t, valid);
+  assert.match(ui.html(), /data-action="snapshots"/);
+  await ui.preview(new Blob([backupJSON([{ ...workout, distance: 700 }])]));
+  await ui.confirm();
+  await ui.click('snapshots');
+  const list = ui.select('#snapshot-list').innerHTML;
+  assert.match(list, /Перед импортом · 1 тренировка/);
+  const id = list.match(/data-action="snapshot-preview" data-id="(\d+)"/)[1];
+  await ui.click('snapshot-preview', id);
+  assert.match(ui.html(), /Восстановление полностью заменит текущий дневник/);
+  assert.match(ui.html(), /Выбранный снимок[\s\S]*?500 м/);
+  assert.equal(readWorkouts(ui.storage)[0].distance, 700);
+  await ui.confirm();
+  assert.equal(ui.storage.raw, valid);
+  await ui.click('snapshots');
+  assert.match(ui.select('#snapshot-list').innerHTML, /Перед восстановлением/);
 });
 
 test('empty import over a populated diary needs separate consent and a final click', async t => {

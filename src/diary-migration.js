@@ -1,5 +1,6 @@
-import { createWorkoutStore, MIGRATION_KEY, parseStoredWorkouts, STORAGE_KEY, workoutLocks } from './storage.js';
+import { createWorkoutStore, DiaryReadError, MIGRATION_KEY, parseStoredWorkouts, STORAGE_KEY, workoutLocks } from './storage.js';
 import { copyDiaryToEmptyDatabase, createIndexedDBWorkoutStore } from './indexeddb-store.js';
+import { existingMigration } from './diary-snapshots.js';
 
 const browserStorage = () => globalThis.localStorage;
 
@@ -11,16 +12,49 @@ function marker(storage) {
   return { phase: match[1], id: match[2] };
 }
 
-// Startup selects an already activated database only. No migration, probe or
-// database creation is attempted on first launch with a local diary.
+// A missing local marker does not prove that localStorage is authoritative.
+// Probe without creating a database. Never switch an active session back.
 export function createDiaryStore(options = {}) {
-  let current;
-  try { current = marker((options.getStorage ?? browserStorage)()); }
-  catch { /* The guarded local adapter reports a read error for an inaccessible or invalid marker. */ }
-  if (current?.phase === 'active') {
-    return createIndexedDBWorkoutStore({ ...options, migrationId: current.id });
+  const local = createWorkoutStore(options);
+  let active, startedLocal = false;
+  const subscribers = new Map();
+  async function select() {
+    if (active) return active;
+    try {
+      const current = marker((options.getStorage ?? browserStorage)());
+      if (startedLocal && current) return local; // The old tab's guard requires a fresh start.
+      if (current?.phase === 'pending') throw new Error('Перенос не завершён.');
+      const migrationId = current?.id ?? await existingMigration(options);
+      if (!migrationId) {
+        startedLocal = true;
+        return active ?? local;
+      }
+      if (!active) {
+        active = createIndexedDBWorkoutStore({ ...options, migrationId });
+        for (const [listener, unsubscribe] of subscribers) {
+          unsubscribe();
+          subscribers.set(listener, active.subscribe(listener));
+        }
+      }
+      return active;
+    } catch (error) { throw new DiaryReadError(error); }
   }
-  return createWorkoutStore(options);
+  const store = {
+    get readOnlyMessage() { return (active ?? local).readOnlyMessage; },
+    subscribe(listener) {
+      subscribers.set(listener, (active ?? local).subscribe(listener));
+      return () => { subscribers.get(listener)?.(); subscribers.delete(listener); };
+    },
+    async getRecoveryBackup() {
+      try { return await (await select()).getRecoveryBackup(); }
+      catch { return null; }
+    },
+  };
+  for (const method of ['getAll', 'getBackup', 'saveWorkout', 'deleteWorkout', 'replaceAll',
+    'listSnapshots', 'previewSnapshot', 'restoreSnapshot', 'getSnapshotSource']) {
+    store[method] = async (...args) => (await select())[method](...args);
+  }
+  return store;
 }
 
 // Explicit entry point only. The original diary key is never written or removed.
@@ -30,9 +64,10 @@ export async function migrateToIndexedDB(options = {}) {
   return locks.request(STORAGE_KEY, { mode: 'exclusive' }, async () => {
     const storage = (options.getStorage ?? browserStorage)();
     const current = marker(storage);
-    if (current?.phase === 'active') {
+    const existing = current?.phase === 'active' ? current.id : !current && await existingMigration(options);
+    if (existing) {
       // Even an empty, edited or unavailable database supersedes the old copy.
-      const store = createIndexedDBWorkoutStore({ ...options, migrationId: current.id });
+      const store = createIndexedDBWorkoutStore({ ...options, migrationId: existing });
       const { workouts } = await store.getAll();
       return { status: 'already-migrated', count: workouts.length };
     }

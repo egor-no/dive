@@ -2,6 +2,7 @@ import { createIndexedDBWorkoutStore } from '../src/indexeddb-store.js';
 import { backupJSON, parseBackup, validateWorkout } from '../src/domain.js';
 import { DiaryReadError, MIGRATION_KEY, STORAGE_KEY } from '../src/storage.js';
 import { createDiaryStore, migrateToIndexedDB } from '../src/diary-migration.js';
+import { makeSnapshot, snapshotArchive, SNAPSHOT_BYTES, SNAPSHOT_LIMIT } from '../src/diary-snapshots.js';
 
 const workout = id => validateWorkout({
   id, date: '2020-02-03', createdAt: '2020-02-03T10:00:00Z', title: 'Серия', comment: '',
@@ -22,6 +23,7 @@ function migrationFixture(source = backupJSON([a, b])) {
   const storage = {
     getItem: key => localStorage.getItem(name + ':' + key),
     setItem: (key, value) => localStorage.setItem(name + ':' + key, value),
+    removeItem: key => localStorage.removeItem(name + ':' + key),
   };
   if (source !== null) storage.setItem(STORAGE_KEY, source);
   const options = { name, getStorage: () => storage };
@@ -42,16 +44,16 @@ async function rejects(task, pattern) {
   }
   throw new Error('Expected rejection: ' + pattern);
 }
-function raw(name, action) {
+function raw(name, action, table = 'workouts') {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(name);
     request.onerror = () => reject(request.error);
     request.onsuccess = () => {
       const db = request.result;
-      const tx = db.transaction(['workouts', 'meta'], 'readwrite');
+      const tx = db.transaction([...new Set(['workouts', 'meta', table])], 'readwrite');
       tx.onabort = () => reject(tx.error);
       try {
-        const result = action(tx.objectStore('workouts'), db);
+        const result = action(tx.objectStore(table), db);
         tx.oncomplete = () => resolve(result.result);
       } catch (error) { reject(error); }
       finally { db.close(); }
@@ -67,6 +69,190 @@ async function intercept(method, handler, run, proto = IDBObjectStore.prototype)
 }
 
 export const cases = {
+  async 'local import saves the exact previous source, restore is reversible and export stays v4'() {
+    const original = backupJSON([a, b]);
+    const f = migrationFixture(original);
+    const local = f.open();
+    const saved = await local.replaceAll([b], original);
+    const [entry] = await f.open().listSnapshots();
+    equal([entry.reason, entry.count, Number.isFinite(Date.parse(entry.createdAt))], ['import', 2, true]);
+    equal(await (await local.getSnapshotSource(entry.id)).text(), original);
+    equal((await local.previewSnapshot(entry.id)).workouts, [a, b]);
+    const restored = await f.open().restoreSnapshot(entry.id, saved.revision);
+    equal(f.source(), original);
+    equal(restored.workouts, [a, b]);
+    const [undo] = await local.listSnapshots();
+    equal([undo.reason, undo.count], ['restore', 1]);
+    await local.restoreSnapshot(undo.id, restored.revision);
+    const exported = JSON.parse(await (await local.getBackup()).blob.text());
+    equal([exported.version, exported.workouts], [4, [b]]);
+    equal(f.marker(), null);
+  },
+  async 'local snapshots survive explicit migration and can be restored without updating the old diary'() {
+    const f = migrationFixture();
+    await f.open().replaceAll([a], f.source());
+    const [entry] = await f.open().listSnapshots();
+    const local = f.source();
+    await f.migrate();
+    const db = f.open();
+    await db.restoreSnapshot(entry.id, (await db.getAll()).revision);
+    equal((await f.open().getAll()).workouts, [a, b]);
+    equal(f.source(), local);
+    const [undo] = await db.listSnapshots();
+    equal((await db.previewSnapshot(undo.id)).workouts, [a]);
+  },
+  async 'snapshot write failures block import and restore in both backends'() {
+    for (const migrate of [false, true]) {
+      const f = migrationFixture();
+      if (migrate) await f.migrate();
+      const store = f.open();
+      const saved = await store.replaceAll([b], (await store.getAll()).revision);
+      const before = await store.listSnapshots();
+      await intercept('add', (table, add, ...args) => {
+        if (table.name === 'snapshots') throw new DOMException('Full', 'QuotaExceededError');
+        return add(...args);
+      }, async () => {
+        await rejects(store.replaceAll([], saved.revision), /обязательный снимок|недостаточно места/);
+        await rejects(store.restoreSnapshot(before[0].id, saved.revision), /обязательный снимок|недостаточно места/);
+      });
+      equal(await f.open().getAll(), { workouts: [b], revision: saved.revision });
+      equal(await store.listSnapshots(), before);
+    }
+  },
+  async 'a failed localStorage write in a full archive preserves the oldest selected snapshot for retry'() {
+    const f = migrationFixture();
+    const store = f.open();
+    for (let i = 0; i < SNAPSHOT_LIMIT; i++) await store.replaceAll([workout('day-' + i)], f.source());
+    const oldest = (await store.listSnapshots()).at(-1);
+    const current = f.source();
+    const set = f.storage.setItem;
+    f.storage.setItem = () => { throw new DOMException('Full', 'QuotaExceededError'); };
+    await rejects(store.restoreSnapshot(oldest.id, current), /недостаточно места/);
+    equal(f.source(), current);
+    equal((await store.listSnapshots()).length, SNAPSHOT_LIMIT);
+    equal((await store.previewSnapshot(oldest.id)).workouts, [a, b]);
+    f.storage.setItem = set;
+    await store.restoreSnapshot(oldest.id, current);
+    equal((await store.getAll()).workouts, [a, b]);
+  },
+  async 'aborting the snapshot transaction prevents a localStorage replacement'() {
+    const f = migrationFixture();
+    const current = f.source();
+    await intercept('add', (store, add, ...args) => {
+      const request = add(...args);
+      if (store.name === 'snapshots') request.onsuccess = () => store.transaction.abort();
+      return request;
+    }, () => rejects(f.open().replaceAll([], current), /обязательный снимок/));
+    equal(f.source(), current);
+    equal(await f.open().listSnapshots(), []);
+  },
+  async 'read-back mismatch inside restore aborts the diary and snapshot transaction'() {
+    const { first } = fixture();
+    const saved = await first.saveWorkout(a);
+    const empty = await first.replaceAll([], saved.revision);
+    const before = await first.listSnapshots();
+    await intercept('add', (store, add, row) =>
+      add(store.name === 'workouts' ? { ...row, comment: 'Изменено' } : row),
+    () => rejects(first.restoreSnapshot(before[0].id, empty.revision), /не совпадают/));
+    equal(await first.getAll(), { workouts: [], revision: empty.revision });
+    equal(await first.listSnapshots(), before);
+  },
+  async 'interrupted IndexedDB restore rolls back the new snapshot, all rows and revision'() {
+    const { first, second } = fixture();
+    const initial = await first.replaceAll([a, b], null);
+    const saved = await first.replaceAll([b], initial.revision);
+    const before = await first.listSnapshots();
+    let interrupted = false;
+    await intercept('add', (table, add, ...args) => {
+      const request = add(...args);
+      if (table.name === 'workouts') request.onsuccess = () => { interrupted = true; table.transaction.abort(); };
+      return request;
+    }, () => rejects(first.restoreSnapshot(before[0].id, saved.revision), /прервана/));
+    equal(interrupted, true);
+    equal(await second.getAll(), { workouts: [b], revision: saved.revision });
+    equal(await second.listSnapshots(), before);
+    await second.restoreSnapshot(before[0].id, saved.revision);
+    equal((await first.getAll()).workouts, [a, b]);
+    const [undo] = await first.listSnapshots();
+    equal((await first.previewSnapshot(undo.id)).workouts, [b]);
+  },
+  async 'a valid-looking time changed in a snapshot fails checksum verification'() {
+    const { name, first } = fixture();
+    const initial = await first.saveWorkout(a);
+    const saved = await first.replaceAll([], initial.revision);
+    const [entry] = await first.listSnapshots();
+    const row = await raw(name, store => store.get(entry.id), 'snapshots');
+    row.data = row.data.replace('3871', '3872');
+    await raw(name, store => store.put(row), 'snapshots');
+    await rejects(first.previewSnapshot(entry.id), /повреждён/);
+    await rejects(first.restoreSnapshot(entry.id, saved.revision), /повреждён/);
+    equal((await first.getAll()).workouts, []);
+    equal((await first.listSnapshots()).length, 1);
+  },
+  async 'restore rejects stale previews and preserves another tab’s changes'() {
+    for (const migrate of [false, true]) {
+      const f = migrationFixture();
+      if (migrate) await f.migrate();
+      const first = f.open();
+      const saved = await first.replaceAll([b], (await first.getAll()).revision);
+      const [entry] = await first.listSnapshots();
+      await f.open().saveWorkout(a);
+      await rejects(first.restoreSnapshot(entry.id, saved.revision), /отменён/);
+      equal((await first.getAll()).workouts, [b, a]);
+      equal((await first.listSnapshots()).length, 1);
+    }
+  },
+  async 'retention evicts oldest snapshots by ID and actual UTF-8 bytes'() {
+    const { name, first } = fixture();
+    let revision = null;
+    for (let i = 0; i < SNAPSHOT_LIMIT + 2; i++) {
+      ({ revision } = await first.replaceAll([workout('exercise-' + i)], revision));
+    }
+    const list = await first.listSnapshots();
+    equal(list.length, SNAPSHOT_LIMIT);
+    equal(list.at(-1).id, 3);
+    const archive = snapshotArchive({ name });
+    const data = 'я'.repeat(SNAPSHOT_BYTES / 4 + 1);
+    const large = await makeSnapshot('local', data, null, 'import');
+    await archive.save(large);
+    await archive.save(large);
+    equal((await first.listSnapshots()).map(row => row.bytes), [SNAPSHOT_BYTES / 2 + 2]);
+    await rejects(makeSnapshot('local', data + data, null, 'import'), /превышает/);
+  },
+  async 'missing migration flag selects the newer indexed diary even after deletion of all rows'() {
+    const f = migrationFixture();
+    const old = f.source();
+    await f.migrate();
+    const active = f.open();
+    await active.deleteWorkout(a);
+    f.storage.removeItem(MIGRATION_KEY);
+    equal((await f.open().getAll()).workouts, [b]);
+    equal(parseBackup(await (await f.open().getBackup()).blob.text()), [b]);
+    await f.open().deleteWorkout(b);
+    equal((await f.open().getAll()).workouts, []);
+    equal((await f.migrate()).status, 'already-migrated');
+    equal(f.source(), old);
+    const blocked = createDiaryStore({ ...f.options, getFactory() { throw new Error('Denied'); } });
+    await rejects(blocked.getAll(), /прочитать/);
+    await rejects(blocked.replaceAll([], old), /прочитать/);
+    equal(f.source(), old);
+  },
+  async 'v1 schema upgrade adds the snapshot store without touching the existing diary'() {
+    const { name, first } = fixture();
+    await new Promise((resolve, reject) => {
+      const request = indexedDB.open(name, 1);
+      request.onupgradeneeded = () => {
+        request.result.createObjectStore('workouts', { keyPath: 'id' }).add(a);
+        request.result.createObjectStore('meta').put({ revision: 'old', order: [a.id] }, 'diary');
+      };
+      request.onsuccess = () => { request.result.close(); resolve(); };
+      request.onerror = () => reject(request.error);
+    });
+    equal(await first.getAll(), { workouts: [a], revision: 'old' });
+    await first.replaceAll([b], 'old');
+    const [entry] = await first.listSnapshots();
+    equal((await first.previewSnapshot(entry.id)).workouts, [a]);
+  },
   async 'startup does not migrate, explicit copy matches all fields, nested extras and order'() {
     const entry = structuredClone(a);
     entry.createdAt = '2020-02-03T13:00:00+03:00';
@@ -82,8 +268,9 @@ export const cases = {
     exercise.results[0].extra = { original: '0:38.71' };
     const original = backupJSON([entry, b]);
     const f = migrationFixture(original);
-    const local = createDiaryStore({ ...f.options, getFactory() { throw new Error('Unexpected database open'); } });
+    const local = f.open();
     equal((await local.getAll()).workouts, parseBackup(original));
+    equal((await indexedDB.databases()).some(info => info.name === f.name), false);
     equal(f.marker(), null);
     equal(await f.migrate(), { status: 'migrated', count: 2 });
     equal(f.source(), original);
@@ -271,14 +458,14 @@ export const cases = {
     await rejects(f.open().saveWorkout(a), /прочитать/);
     equal(f.source(), original);
   },
-  async 'v1 stores individual workouts by ID, preserves order and returns previous data'() {
+  async 'v2 stores individual workouts by ID, preserves order and returns previous data'() {
     const { name, first, open } = fixture();
     const empty = await first.getAll();
     equal(empty.workouts, []);
     const saved = await first.replaceAll([a, b], empty.revision);
     equal(await open().getAll(), { workouts: [a, b], revision: saved.revision });
     equal(await raw(name, (store, db) => {
-      equal(db.version, 1);
+      equal(db.version, 2);
       equal(store.keyPath, 'id');
       return store.getAll();
     }), [b, a]);
@@ -365,7 +552,7 @@ export const cases = {
     let inserted = false;
     await intercept('add', (store, add, ...args) => {
       const request = add(...args);
-      request.onsuccess = () => { inserted = true; store.transaction.abort(); };
+      if (store.name === 'workouts') request.onsuccess = () => { inserted = true; store.transaction.abort(); };
       return request;
     }, () => rejects(first.replaceAll([b, workout('third')], before.revision), /прервана/));
     equal(inserted, true);
@@ -375,7 +562,7 @@ export const cases = {
     const { first, open } = fixture();
     await first.saveWorkout(a);
     const before = await first.getAll();
-    await intercept('add', (store, add) => add(b), async () => {
+    await intercept('add', (store, add, item) => add(store.name === 'workouts' ? b : item), async () => {
       const error = await rejects(first.replaceAll([a, b], before.revision), /./);
       equal(error.name, 'ConstraintError');
     });
@@ -421,7 +608,7 @@ export const cases = {
     const { name, first } = fixture();
     const saved = await first.saveWorkout(a);
     await new Promise((resolve, reject) => {
-      const upgrade = indexedDB.open(name, 2);
+      const upgrade = indexedDB.open(name, 3);
       upgrade.onerror = () => reject(upgrade.error);
       upgrade.onsuccess = () => { upgrade.result.close(); resolve(); };
     });
@@ -430,7 +617,7 @@ export const cases = {
     const write = await rejects(first.replaceAll([b], saved.revision), /./);
     equal(write.name, 'VersionError');
     equal(await raw(name, (store, db) => {
-      equal(db.version, 2);
+      equal(db.version, 3);
       return store.getAll();
     }), [a]);
   },

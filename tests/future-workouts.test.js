@@ -77,7 +77,7 @@ test('dashboard and diary keep future entries visible only in the calendar and d
   const location = { hash: '#dashboard' };
   let raw = backupJSON(entries);
   const localStorage = { getItem: key => key === STORAGE_KEY ? raw : null };
-  for (const [key, value] of Object.entries({ document, location, localStorage, window: { addEventListener() {} } })) {
+  for (const [key, value] of Object.entries({ document, location, localStorage, indexedDB: { async databases() { return []; } }, window: { addEventListener() {} } })) {
     const original = Object.getOwnPropertyDescriptor(globalThis, key);
     Object.defineProperty(globalThis, key, { value, configurable: true });
     t.after(() => { if (original) Object.defineProperty(globalThis, key, original); else delete globalThis[key]; });

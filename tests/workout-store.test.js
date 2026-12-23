@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { backupJSON, validateWorkout } from '../src/domain.js';
 import { createWorkoutStore, DiaryReadError, MIGRATION_KEY, STORAGE_KEY } from '../src/storage.js';
+import { isolatedSnapshots } from './isolated-snapshots.js';
 
 const workout = id => validateWorkout({
   id, date: '2020-02-03', createdAt: '2020-02-03T10:00:00Z', title: 'Серия', comment: '',
@@ -36,7 +37,8 @@ function fixture(raw = null) {
     },
   };
   const events = new EventTarget();
-  const open = () => createWorkoutStore({ getStorage: () => storage, getLocks: () => locks, events });
+  const factory = isolatedSnapshots();
+  const open = () => createWorkoutStore({ getStorage: () => storage, getLocks: () => locks, getFactory: () => factory, events });
   return { storage, events, open };
 }
 

@@ -1,39 +1,15 @@
 import { backupJSON, MAX_WORKOUTS, normalizeLegacyResultMode, parseBackup, validateWorkout } from './domain.js';
 import { applyWorkoutChange, backupBlob, DiaryReadError, prepareDiaryWrite } from './storage.js';
-
-// Database schema version, independent of the JSON backup version.
-const SCHEMA_VERSION = 1;
-
-function openDatabase(factory, name) {
-  return new Promise((resolve, reject) => {
-    const request = factory.open(name, SCHEMA_VERSION);
-    let blocked = false;
-    request.onupgradeneeded = event => {
-      if (event.oldVersion === 0) {
-        request.result.createObjectStore('workouts', { keyPath: 'id' });
-        request.result.createObjectStore('meta');
-      }
-    };
-    request.onblocked = () => {
-      blocked = true;
-      reject(new Error('Закройте другие вкладки с дневником и повторите попытку.'));
-    };
-    request.onerror = () => reject(request.error);
-    request.onsuccess = () => {
-      const db = request.result;
-      if (blocked) return db.close();
-      db.onversionchange = () => db.close();
-      resolve(db);
-    };
-  });
-}
+import { DEFAULT_NAME, openDatabase, appendSnapshot, makeSnapshot, snapshotArchive } from './diary-snapshots.js';
 
 // Both stores share the transaction scope. Queue writes synchronously in the
 // last read callback, while IndexedDB still considers the transaction active.
-function transact(db, mode, action, verify) {
+function transact(db, mode, action, verify, archiving = false) {
   return new Promise((resolve, reject) => {
     // Ask for durable commit before the migration can become authoritative.
-    const tx = db.transaction(['workouts', 'meta'], mode, verify ? { durability: 'strict' } : undefined);
+    const stores = ['workouts', 'meta'];
+    if (archiving) stores.push('snapshots');
+    const tx = db.transaction(stores, mode, verify || archiving ? { durability: 'strict' } : undefined);
     let result, failure;
     tx.oncomplete = () => resolve(result);
     tx.onabort = () => reject(failure ?? tx.error ?? new Error('Транзакция прервана. Изменения не сохранены.'));
@@ -105,7 +81,26 @@ function snapshot(rows, state) {
   }
 }
 
-const DEFAULT_NAME = 'nyrok.workouts';
+function decodeSnapshot(entry) {
+  let state, rows;
+  if (entry.source === 'local') {
+    const source = JSON.parse(entry.data);
+    parseBackup(entry.data);
+    rows = source.workouts;
+    const order = rows.map(row => row.id);
+    state = { order, revision: 'preview', migrationId: 'local' };
+    if (source.version < 3) {
+      state.legacyVersion = source.version;
+      state.legacyIds = order;
+    }
+  } else {
+    ({ state, rows } = JSON.parse(entry.data));
+  }
+  const { workouts } = snapshot(rows, state);
+  if (workouts.length !== entry.count) throw new Error('Количество записей в снимке не совпадает.');
+  backupBlob(workouts);
+  return { workouts, rows: orderedRows(rows, state), state };
+}
 
 // Called only while holding the source diary's exclusive lock. Raw records
 // (including v1/v2) are copied verbatim. Validate both raw and application views.
@@ -150,8 +145,9 @@ export function createIndexedDBWorkoutStore({ name = DEFAULT_NAME, getFactory = 
   let channel;
   const listeners = new Set();
   const channelName = `nyrok:diary:${name}`;
+  const archive = snapshotArchive({ name, getFactory });
 
-  async function run(mode, action) {
+  async function run(mode, action, archiving = false, verify) {
     const db = await openDatabase(getFactory(), name);
     try {
       return await transact(db, mode, (rows, state, records, meta) => {
@@ -159,7 +155,7 @@ export function createIndexedDBWorkoutStore({ name = DEFAULT_NAME, getFactory = 
           throw new DiaryReadError(new Error('Не найдена перенесённая база дневника.'));
         }
         return action(rows, state, records, meta);
-      });
+      }, verify, archiving);
     }
     finally { db.close(); }
   }
@@ -184,16 +180,26 @@ export function createIndexedDBWorkoutStore({ name = DEFAULT_NAME, getFactory = 
 
   async function commit(change) {
     let saved;
+    const replacing = change.type === 'import';
     try {
+      let protection;
+      if (replacing) {
+        const original = await run('readonly', (rows, state) => {
+          let count;
+          try { count = snapshot(rows, state).workouts.length; }
+          catch (error) { if (!(error instanceof DiaryReadError)) throw error; count = null; }
+          return { data: JSON.stringify({ state, rows }), count };
+        });
+        protection = await makeSnapshot('indexeddb', original.data, original.count, change.selected ? 'restore' : 'import');
+      }
       saved = await run('readwrite', (rows, state, records, meta) => {
-        const replacing = change.type === 'import';
         let current;
         try { current = snapshot(rows, state); }
         catch (error) {
           if (!replacing || !(error instanceof DiaryReadError)) throw error;
           current = error;
         }
-        if (replacing && current.revision !== change.expectedRevision) {
+        if (replacing && (current.revision !== change.expectedRevision || protection.data !== JSON.stringify({ state, rows }))) {
           throw new Error('Дневник изменился в другой вкладке. Импорт отменён. Проверьте дневник и выберите файл заново.');
         }
         const next = replacing ? change.workouts : applyWorkoutChange(current.workouts, change);
@@ -204,8 +210,9 @@ export function createIndexedDBWorkoutStore({ name = DEFAULT_NAME, getFactory = 
         }
         const revision = crypto.randomUUID();
         if (replacing) {
+          appendSnapshot(records.transaction, protection, change.selected);
           records.clear();
-          for (const workout of workouts) records.add(workout);
+          for (const workout of change.original?.rows ?? workouts) records.add(workout);
         } else if (change.after) {
           records.put(workouts.find(item => item.id === change.after.id));
         } else {
@@ -213,13 +220,22 @@ export function createIndexedDBWorkoutStore({ name = DEFAULT_NAME, getFactory = 
         }
         const updated = { revision, order: workouts.map(item => item.id) };
         if (state?.migrationId) updated.migrationId = state.migrationId;
+        if (change.original?.state?.legacyIds) {
+          updated.legacyVersion = change.original.state.legacyVersion;
+          updated.legacyIds = change.original.state.legacyIds;
+        }
         if (!replacing && state?.legacyIds) {
           updated.legacyVersion = state.legacyVersion;
           updated.legacyIds = state.legacyIds.filter(id => id !== change.before?.id);
         }
         meta.put(updated, 'diary');
         return { workouts, revision, previous: replacing ? undefined : current.workouts };
-      });
+      }, replacing, change.original && ((rows, state) => {
+        if (JSON.stringify(orderedRows(rows, state)) !== JSON.stringify(change.original.rows) ||
+            JSON.stringify(snapshot(rows, state).workouts) !== JSON.stringify(change.workouts)) {
+          throw new Error('Восстановленные записи не совпадают со снимком. Дневник не изменён.');
+        }
+      }));
     } catch (error) {
       if (error.name === 'QuotaExceededError') {
         throw new Error('В хранилище браузера недостаточно места. Изменения не сохранены.', { cause: error });
@@ -247,6 +263,20 @@ export function createIndexedDBWorkoutStore({ name = DEFAULT_NAME, getFactory = 
     async replaceAll(workouts, expectedRevision) {
       if (expectedRevision === undefined) throw new Error('Нет доступа к дневнику. Проверьте разрешения браузера и откройте приложение заново.');
       return commit({ type: 'import', workouts: structuredClone(workouts), expectedRevision });
+    },
+    listSnapshots: archive.listSnapshots,
+    async previewSnapshot(id) {
+      const entry = await archive.read(id);
+      return { workouts: decodeSnapshot(entry).workouts, checksum: entry.checksum };
+    },
+    async restoreSnapshot(id, expectedRevision, checksum) {
+      const selected = await archive.read(id);
+      if (checksum !== undefined && checksum !== selected.checksum) throw new Error('Снимок изменился.');
+      const original = decodeSnapshot(selected);
+      return commit({ type: 'import', selected, original, workouts: original.workouts, expectedRevision });
+    },
+    async getSnapshotSource(id) {
+      return new Blob([(await archive.read(id)).data], { type: 'application/json;charset=utf-8' });
     },
     async getBackup() {
       const current = await getAll();

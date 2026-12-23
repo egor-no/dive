@@ -1,4 +1,5 @@
 import { backupJSON, parseBackup, MAX_WORKOUTS, validateWorkout } from './domain.js';
+import { existingMigration, makeSnapshot, snapshotArchive } from './diary-snapshots.js';
 export const STORAGE_KEY = 'nyrok.workouts.v1';
 export const MIGRATION_KEY = STORAGE_KEY + '.indexeddb';
 
@@ -60,6 +61,10 @@ export function prepareDiaryWrite(workouts) {
 // Low-level localStorage writer. All localStorage writes go through commitWorkouts.
 export function writeWorkouts(storage, workouts, expectedRaw) {
   const { workouts: normalized, raw } = prepareDiaryWrite(workouts);
+  return writePrepared(storage, normalized, raw, expectedRaw);
+}
+
+function writePrepared(storage, normalized, raw, expectedRaw) {
   // This last check can detect an outside writer, but cannot replace the exclusive lock.
   if (expectedRaw !== undefined && !sameDiary(storage.getItem(STORAGE_KEY), expectedRaw)) {
     throw new Error('Дневник изменился в другой вкладке во время сохранения. Изменения не записаны. Проверьте актуальные данные.');
@@ -91,9 +96,11 @@ export function applyWorkoutChange(current, { before, after }) {
   return current.map(item => item.id === id ? after : item);
 }
 
-export async function commitWorkouts(storage, change, locks = workoutLocks()) {
+export async function commitWorkouts(storage, change, locks = workoutLocks(), options = {}) {
   if (!locks?.request) throw new Error(READ_ONLY_MESSAGE);
-  return locks.request(STORAGE_KEY, { mode: 'exclusive' }, () => {
+  return locks.request(STORAGE_KEY, { mode: 'exclusive' }, async () => {
+    requireLocalDiary(storage);
+    if (await existingMigration(options)) throw new Error('Дневник уже перенесён. Запись в прежнее хранилище заблокирована.');
     requireLocalDiary(storage);
     const raw = storage.getItem(STORAGE_KEY);
     if (change.type === 'import') {
@@ -101,7 +108,16 @@ export async function commitWorkouts(storage, change, locks = workoutLocks()) {
       if (!sameDiary(raw, change.expectedRaw)) {
         throw new Error('Дневник изменился в другой вкладке. Импорт отменён. Проверьте дневник и выберите файл заново.');
       }
-      return writeWorkouts(storage, change.workouts, raw);
+      const prepared = prepareDiaryWrite(change.workouts);
+      let count;
+      try { count = parseStoredWorkouts(raw).length; } catch { count = null; }
+      const protection = await makeSnapshot('local', raw ?? backupJSON([]), count, change.selected ? 'restore' : 'import');
+      // localStorage cannot join the IndexedDB transaction. Wait for durable
+      // snapshot completion first, then recheck the exact source under the lock.
+      await snapshotArchive(options).save(protection, change.selected);
+      requireLocalDiary(storage);
+      if (storage.getItem(STORAGE_KEY) !== raw) throw new Error('Дневник изменился в другой вкладке. Импорт отменён.');
+      return writePrepared(storage, prepared.workouts, change.selected?.data ?? prepared.raw, raw);
     }
     const previous = parseStoredWorkouts(raw);
     const next = applyWorkoutChange(previous, change);
@@ -129,7 +145,16 @@ export function createWorkoutStore({
   getStorage = () => globalThis.localStorage,
   getLocks = workoutLocks,
   events = globalThis.window,
+  ...options
 } = {}) {
+  const archive = snapshotArchive(options);
+  async function readSnapshot(id) {
+    const entry = await archive.read(id);
+    if (entry.source !== 'local') throw new Error('Снимок относится к другому хранилищу.');
+    const workouts = parseStoredWorkouts(entry.data);
+    if (workouts.length !== entry.count) throw new Error('Количество записей в снимке не совпадает.');
+    return { workouts, entry };
+  }
   function snapshot() {
     let revision;
     try {
@@ -144,7 +169,7 @@ export function createWorkoutStore({
 
   async function commit(change) {
     try {
-      const { workouts, raw, previous } = await commitWorkouts(getStorage(), change, getLocks());
+      const { workouts, raw, previous } = await commitWorkouts(getStorage(), change, getLocks(), options);
       return { workouts, revision: raw, previous };
     } catch (error) {
       if (error.name === 'SecurityError' || error.name === 'NotAllowedError') {
@@ -168,6 +193,19 @@ export function createWorkoutStore({
     async replaceAll(workouts, expectedRevision) {
       if (expectedRevision === undefined) throw new Error('Нет доступа к дневнику. Проверьте разрешения браузера и откройте приложение заново.');
       return commit({ type: 'import', workouts, expectedRaw: expectedRevision });
+    },
+    listSnapshots: archive.listSnapshots,
+    async previewSnapshot(id) {
+      const { workouts, entry } = await readSnapshot(id);
+      return { workouts, checksum: entry.checksum };
+    },
+    async restoreSnapshot(id, expectedRevision, checksum) {
+      const { workouts, entry } = await readSnapshot(id);
+      if (checksum !== undefined && entry.checksum !== checksum) throw new Error('Снимок изменился.');
+      return commit({ type: 'import', workouts, selected: entry, expectedRaw: expectedRevision });
+    },
+    async getSnapshotSource(id) {
+      return new Blob([(await archive.read(id)).data], { type: 'application/json;charset=utf-8' });
     },
     async getBackup() {
       const current = snapshot();

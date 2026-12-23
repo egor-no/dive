@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { backupJSON, validateWorkout } from '../src/domain.js';
 import { commitWorkouts, MIGRATION_KEY, STORAGE_KEY } from '../src/storage.js';
+import { isolatedSnapshots } from './isolated-snapshots.js';
 
 const workout = id => validateWorkout({ id, date: '2026-01-01', title: '', comment: '', blocks: [],
   distance: 500, createdAt: '2026-01-01T10:00:00Z' });
@@ -27,7 +28,8 @@ function diary(initial = null) {
     getItem(key) { assert.ok(locked); if (key === MIGRATION_KEY) return null; assert.equal(key, STORAGE_KEY); return this.raw; },
     setItem(key, value) { assert.equal(key, STORAGE_KEY); assert.ok(locked); this.raw = value; this.writes++; },
   };
-  return { storage, save: change => commitWorkouts(storage, change, locks) };
+  const factory = isolatedSnapshots();
+  return { storage, save: change => commitWorkouts(storage, change, locks, { getFactory: () => factory }) };
 }
 
 test('concurrent creates keep both workouts even before a storage event arrives', async () => {
