@@ -433,6 +433,45 @@ test('create, edit and delete through the app preserve a concurrent addition on 
   assert.deepEqual(readWorkouts(ui.storage), [workout]);
 });
 
+test('trash in settings restores a workout and requires confirmation for permanent removal and clearing', async t => {
+  const ui = await openSettings(t, valid);
+  assert.match(ui.html(), /data-action="trash"/);
+  const remove = async () => {
+    await ui.click('detail', workout.id);
+    ui.select('[data-action="delete"]').listeners.click();
+    assert.match(ui.html(), /30 дней/);
+    await ui.select('#confirm-delete').listeners.click();
+    await ui.click('trash');
+  };
+  const list = ui.select('#trash-list');
+  const action = key => list.listeners.click({ target: { closest: () => ({
+    dataset: { [key]: list.innerHTML.match(/data-restore="([^"]+)"/)[1] },
+  }) } });
+  await remove();
+  assert.match(list.innerHTML, /500 м/);
+  await action('restore');
+  assert.deepEqual(readWorkouts(ui.storage), [workout]);
+  assert.match(list.innerHTML, /Корзина пуста/);
+  await remove();
+  await action('purge');
+  assert.match(ui.html(), /Удалить тренировку навсегда/);
+  await ui.click('trash'); // Cancel.
+  assert.match(list.innerHTML, /data-restore/);
+  await action('purge');
+  await ui.select('#confirm-purge').listeners.click();
+  assert.match(list.innerHTML, /Корзина пуста/);
+  await ui.changeStorage(valid);
+  await remove();
+  ui.select('#clear-trash').listeners.click();
+  assert.match(ui.html(), /Очистить корзину\?/);
+  await ui.click('trash');
+  assert.match(list.innerHTML, /data-restore/);
+  ui.select('#clear-trash').listeners.click();
+  await ui.select('#confirm-purge').listeners.click();
+  assert.match(list.innerHTML, /Корзина пуста/);
+  assert.deepEqual(readWorkouts(ui.storage), []);
+});
+
 test('quick results survive a quota error and retry with the original IDs and exact times', async t => {
   const source = validateWorkout({ ...workout, status: 'PLANNED', blocks: [{ id: 'b', title: 'Серия', rounds: 1,
     exercises: [{ id: 'e', distance: 50, repeats: 2, style: 'freestyle', technique: '', description: '',

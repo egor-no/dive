@@ -954,3 +954,10 @@ button:focus-visible,a:focus-visible,summary:focus-visible { outline-color:var(-
   .stats-facts .stat-card>p { grid-column:1; grid-row:2; margin:0; font-size:10px; }
   .stats-facts .stat-value { grid-column:2; grid-row:1 / span 2; margin:0; align-self:center; text-align:right; }
 }
+.trash-item h3 { overflow-wrap:anywhere; }
+.trash-actions { display:grid; flex-shrink:0; gap:4px; }
+@media(max-width:520px) {
+  .settings-item.trash-item { align-items:stretch; flex-direction:column; }
+  .trash-actions { display:flex; flex-wrap:wrap; gap:8px; }
+  .trash-actions .button { min-height:40px; }
+}

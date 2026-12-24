@@ -1,6 +1,6 @@
 // The archive shares the diary database so that both stores can commit together.
 export const DEFAULT_NAME = 'nyrok.workouts';
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 export const SNAPSHOT_LIMIT = 5;
 export const SNAPSHOT_BYTES = 32 * 1024 * 1024;
 
@@ -19,6 +19,10 @@ export function openDatabase(factory, name, probe = false) {
         request.result.createObjectStore('meta');
       }
       if (event.oldVersion < 2) request.result.createObjectStore('snapshots', { keyPath: 'id', autoIncrement: true });
+      if (event.oldVersion < 3) {
+        const trash = request.result.createObjectStore('trash', { keyPath: 'trashId' });
+        trash.createIndex('pending', 'pending');
+      }
     };
     request.onblocked = () => {
       blocked = true;
@@ -36,13 +40,13 @@ export function openDatabase(factory, name, probe = false) {
 
 // A database containing only local backup snapshots is not a migrated diary.
 // An unavailable or ambiguous database is never evidence that local data is safe.
-export async function existingMigration({ name = DEFAULT_NAME, getFactory = () => globalThis.indexedDB } = {}) {
+export async function existingMigration({ name = DEFAULT_NAME, getFactory = () => globalThis.indexedDB } = {}, prepareLocal) {
   const factory = getFactory();
   if (factory.databases && !(await factory.databases()).some(info => info.name === name)) return null;
   const db = await openDatabase(factory, name, true);
   if (!db) return null;
   try {
-    return await new Promise((resolve, reject) => {
+    const migration = await new Promise((resolve, reject) => {
       const tx = db.transaction(['meta', 'workouts']);
       const state = tx.objectStore('meta').get('diary');
       const count = tx.objectStore('workouts').count();
@@ -54,6 +58,8 @@ export async function existingMigration({ name = DEFAULT_NAME, getFactory = () =
         reject(new Error('В IndexedDB уже есть дневник. Перезапись запрещена. Выбор прежней копии заблокирован.'));
       };
     });
+    if (!migration && prepareLocal && db.objectStoreNames.contains('trash')) await prepareLocal(db);
+    return migration;
   } finally { db.close(); }
 }
 

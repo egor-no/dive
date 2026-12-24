@@ -1,5 +1,6 @@
 import { backupJSON, parseBackup, MAX_WORKOUTS, validateWorkout } from './domain.js';
 import { existingMigration, makeSnapshot, snapshotArchive } from './diary-snapshots.js';
+import { manageTrash, moveLocalWorkout, restoreInto, settleLocalTrash, trashEntry } from './workout-trash.js';
 export const STORAGE_KEY = 'nyrok.workouts.v1';
 export const MIGRATION_KEY = STORAGE_KEY + '.indexeddb';
 
@@ -100,8 +101,17 @@ export async function commitWorkouts(storage, change, locks = workoutLocks(), op
   if (!locks?.request) throw new Error(READ_ONLY_MESSAGE);
   return locks.request(STORAGE_KEY, { mode: 'exclusive' }, async () => {
     requireLocalDiary(storage);
-    if (await existingMigration(options)) throw new Error('Дневник уже перенесён. Запись в прежнее хранилище заблокирована.');
+    let hasTrash = false;
+    const settle = db => {
+      hasTrash = true;
+      return settleLocalTrash(db, () => readWorkouts(storage));
+    };
+    if (await existingMigration(options, settle)) throw new Error('Дневник уже перенесён. Запись в прежнее хранилище заблокирована.');
     requireLocalDiary(storage);
+    if (change.type === 'trash') {
+      if (!hasTrash && change.operation === 'prune') return;
+      return manageTrash(options, change.operation, change.ids);
+    }
     const raw = storage.getItem(STORAGE_KEY);
     if (change.type === 'import') {
       // A confirmed recovery may replace even an unreadable diary, but only the one previewed.
@@ -120,8 +130,26 @@ export async function commitWorkouts(storage, change, locks = workoutLocks(), op
       return writePrepared(storage, prepared.workouts, change.selected?.data ?? prepared.raw, raw);
     }
     const previous = parseStoredWorkouts(raw);
-    const next = applyWorkoutChange(previous, change);
-    return { previous, ...writeWorkouts(storage, next, raw) };
+    if (change.after) return { previous, ...writeWorkouts(storage, applyWorkoutChange(previous, change), raw) };
+
+    const source = raw === null ? { version: 4, workouts: [] } : JSON.parse(raw);
+    const restoring = change.type === 'restore';
+    const remaining = restoring ? null : applyWorkoutChange(previous, change);
+    const index = restoring ? -1 : previous.findIndex(item => item.id === change.before.id);
+    const deleted = restoring ? null : trashEntry(source.workouts[index], index, source.version);
+    return moveLocalWorkout(options, deleted, change.trashId, entry => {
+      const next = restoring ? restoreInto(previous, entry) : remaining;
+      const prepared = prepareDiaryWrite(next);
+      // Keep raw fields unknown to the current validator, including nested metadata.
+      const records = source.version >= 3 ? source.workouts : previous.slice();
+      if (restoring) records.splice(entry.position, 0, entry.version >= 3 ? entry.workout : next.find(w => w.id === entry.workoutId));
+      else records.splice(index, 1);
+      const updated = backupJSON(records, { compact: true });
+      if (updated.length > MAX_BACKUP_BYTES / 8) backupBlob(records);
+      requireLocalDiary(storage);
+      if (storage.getItem(STORAGE_KEY) !== raw) throw new Error('Дневник изменился в другой вкладке. Операция отменена.');
+      return { previous, ...writePrepared(storage, prepared.workouts, updated, raw) };
+    }, () => readWorkouts(storage));
   });
 }
 
@@ -169,7 +197,9 @@ export function createWorkoutStore({
 
   async function commit(change) {
     try {
-      const { workouts, raw, previous } = await commitWorkouts(getStorage(), change, getLocks(), options);
+      const result = await commitWorkouts(getStorage(), change, getLocks(), options);
+      if (change.type === 'trash') return result;
+      const { workouts, raw, previous } = result;
       return { workouts, revision: raw, previous };
     } catch (error) {
       if (error.name === 'SecurityError' || error.name === 'NotAllowedError') {
@@ -189,6 +219,14 @@ export function createWorkoutStore({
     async deleteWorkout(before) {
       if (!before?.id) throw new Error('Для удаления нужна исходная тренировка.');
       return commit({ before });
+    },
+    listTrash: () => commit({ type: 'trash', operation: 'list' }),
+    pruneTrash: () => commit({ type: 'trash', operation: 'prune' }),
+    purgeWorkout: trashId => commit({ type: 'trash', operation: 'purge', ids: [trashId] }),
+    clearTrash: ids => commit({ type: 'trash', operation: 'clear', ids: [...ids] }),
+    async restoreWorkout(trashId) {
+      if (!trashId) throw new Error('Выберите запись в корзине.');
+      return commit({ type: 'restore', trashId });
     },
     async replaceAll(workouts, expectedRevision) {
       if (expectedRevision === undefined) throw new Error('Нет доступа к дневнику. Проверьте разрешения браузера и откройте приложение заново.');

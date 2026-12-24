@@ -3,6 +3,10 @@ import { backupJSON, parseBackup, validateWorkout } from '../src/domain.js';
 import { DiaryReadError, MIGRATION_KEY, STORAGE_KEY } from '../src/storage.js';
 import { createDiaryStore, migrateToIndexedDB } from '../src/diary-migration.js';
 import { makeSnapshot, snapshotArchive, SNAPSHOT_BYTES, SNAPSHOT_LIMIT } from '../src/diary-snapshots.js';
+import { favoriteLibrary } from '../src/favorites.js';
+import { statisticsData } from '../src/statistics.js';
+import { monthlyReport } from '../src/monthly-summary.js';
+import { yearlyReport } from '../src/yearly-summary.js';
 
 const workout = id => validateWorkout({
   id, date: '2020-02-03', createdAt: '2020-02-03T10:00:00Z', title: 'Серия', comment: '',
@@ -69,6 +73,216 @@ async function intercept(method, handler, run, proto = IDBObjectStore.prototype)
 }
 
 export const cases = {
+  async 'trash preserves the entire workout and excludes it from all active views and JSON'() {
+    const original = structuredClone(a);
+    original.comment = 'Техника с доской';
+    const block = original.blocks[0];
+    block.favorite = true;
+    block.favoriteName = 'Любимый блок';
+    block.exercises[0].favorite = true;
+    block.exercises[0].results.push({ id: 'other', round: 1, repeat: 2, timeCs: 3923 });
+    block.exercises[0].results[0].extra = { note: 'Не потерять' };
+    for (const migrate of [false, true]) {
+      const f = migrationFixture(backupJSON([original]));
+      if (migrate) await f.migrate();
+      const store = f.open();
+      const before = await store.getAll();
+      await store.deleteWorkout(before.workouts[0]);
+      const [entry] = await f.open().listTrash();
+      equal(Number.isFinite(Date.parse(entry.deletedAt)), true);
+      equal(entry.workout, parseBackup(backupJSON([original]))[0]);
+      const [stored] = await raw(f.name, table => table.getAll(), 'trash');
+      equal(stored.workout, original);
+      equal(stored.workoutId, original.id);
+      const current = (await f.open().getAll()).workouts;
+      equal(current, []);
+      equal(parseBackup(await (await store.getBackup()).blob.text()), []);
+      const stats = statisticsData(current, 'all', '2021-01-01');
+      equal([stats.stats.distance, stats.records, stats.favorites], [0, [], []]);
+      equal(favoriteLibrary(current), []);
+      equal(favoriteLibrary(current, 'exercise'), []);
+      equal(monthlyReport(current, '2020-02', '2021-01-01').trainingCount, 0);
+      equal(yearlyReport(current, 2020, '2021-01-01').newRecords, 0);
+      const restored = await store.restoreWorkout(entry.trashId);
+      equal(restored.workouts, before.workouts);
+      equal((await f.open().getAll()).workouts, before.workouts);
+      equal(await store.listTrash(), []);
+      equal(migrate ? await raw(f.name, table => table.get(original.id)) : JSON.parse(f.source()).workouts[0], original);
+      const [live] = restored.workouts;
+      await store.saveWorkout({ ...live, comment: 'Снова в дневнике' }, live);
+      equal((await f.open().getAll()).workouts[0].comment, 'Снова в дневнике');
+    }
+  },
+  async 'failed or aborted trash insertion never removes the active workout'() {
+    for (const migrate of [false, true]) {
+      const f = migrationFixture();
+      if (migrate) await f.migrate();
+      const before = await f.open().getAll();
+      for (const abort of [false, true]) {
+        await intercept('add', (store, add, ...args) => {
+          if (store.name !== 'trash') return add(...args);
+          if (!abort) throw new DOMException('Full', 'QuotaExceededError');
+          const request = add(...args);
+          request.onsuccess = () => store.transaction.abort();
+          return request;
+        }, () => rejects(f.open().deleteWorkout(a), /Full|места|прервана/));
+        equal(await f.open().getAll(), before);
+        equal(await f.open().listTrash(), []);
+      }
+    }
+  },
+  async 'concurrent deletions and restorations have one winner and preserve unrelated updates'() {
+    for (const migrate of [false, true]) {
+      const f = migrationFixture();
+      if (migrate) await f.migrate();
+      const first = f.open(), second = f.open();
+      const edited = { ...a, comment: 'Другая вкладка' };
+      await second.saveWorkout(edited, a);
+      await rejects(first.deleteWorkout(a), /Удаление отменено/);
+      equal(await first.listTrash(), []);
+      const race = async tasks => equal((await Promise.allSettled(tasks)).map(row => row.status).sort(), ['fulfilled', 'rejected']);
+      await race([first.deleteWorkout(edited), second.deleteWorkout(edited)]);
+      const entries = await first.listTrash();
+      equal(entries.length, 1);
+      const { trashId } = entries[0];
+      await second.saveWorkout(workout('other'));
+      await race([first.restoreWorkout(trashId), second.restoreWorkout(trashId)]);
+      equal((await first.getAll()).workouts, [edited, b, workout('other')]);
+      equal(await first.listTrash(), []);
+    }
+  },
+  async 'restoration refuses an occupied ID, including the same workout brought back by import'() {
+    for (const migrate of [false, true]) {
+      const f = migrationFixture();
+      if (migrate) await f.migrate();
+      const store = f.open();
+      const removed = await store.deleteWorkout(a);
+      const [entry] = await store.listTrash();
+      await f.open().replaceAll([a, b], removed.revision);
+      await rejects(store.restoreWorkout(entry.trashId), /уже есть/);
+      await f.open().saveWorkout({ ...a, title: 'Другая запись' }, a);
+      const before = await store.getAll();
+      await rejects(store.restoreWorkout(entry.trashId), /уже есть/);
+      equal(await store.getAll(), before);
+      equal(await store.listTrash(), [entry]);
+    }
+  },
+  async 'failed localStorage writes leave the workout on the original side of the move'() {
+    const f = migrationFixture();
+    const set = f.storage.setItem;
+    const deny = () => { throw new DOMException('Full', 'QuotaExceededError'); };
+    f.storage.setItem = deny;
+    await rejects(f.open().deleteWorkout(a), /недостаточно места/);
+    equal((await f.open().getAll()).workouts, [a, b]);
+    equal(await f.open().listTrash(), []);
+    f.storage.setItem = set;
+    await f.open().deleteWorkout(a);
+    const [entry] = await f.open().listTrash();
+    f.storage.setItem = deny;
+    await rejects(f.open().restoreWorkout(entry.trashId), /недостаточно места/);
+    equal((await f.open().getAll()).workouts, [b]);
+    equal(await f.open().listTrash(), [entry]);
+  },
+  async 'a new tab settles interrupted localStorage moves on both sides of the final write'() {
+    const f = migrationFixture();
+    const stopCleanup = (method, task) => intercept(method, (store, run, ...args) => {
+      if (store.name === 'trash') throw new Error('Interrupted');
+      return run(...args);
+    }, task);
+    await stopCleanup('put', () => f.open().deleteWorkout(a));
+    equal((await raw(f.name, store => store.getAll(), 'trash'))[0].pending, 1);
+    const [entry] = await f.open().listTrash();
+    equal(entry.workout, a);
+    await stopCleanup('delete', () => f.open().restoreWorkout(entry.trashId));
+    equal((await raw(f.name, store => store.getAll(), 'trash'))[0].pending, 1);
+    equal(await f.open().listTrash(), []);
+    equal((await f.open().getAll()).workouts, [a, b]);
+  },
+  async 'aborting IndexedDB restoration after workout insertion rolls back both stores'() {
+    const { first, second } = fixture();
+    await first.saveWorkout(a);
+    await first.deleteWorkout(a);
+    const [entry] = await first.listTrash();
+    const before = await first.getAll();
+    await intercept('add', (store, add, ...args) => {
+      const request = add(...args);
+      if (store.name === 'workouts') request.onsuccess = () => store.transaction.abort();
+      return request;
+    }, () => rejects(first.restoreWorkout(entry.trashId), /прервана/));
+    equal(await second.getAll(), before);
+    equal(await second.listTrash(), [entry]);
+  },
+  async 'a one-centisecond mismatch in trash or restored data rolls back the entire move'() {
+    const { first } = fixture();
+    await first.saveWorkout(a);
+    const corrupt = (target, action) => intercept('add', (store, add, value) => {
+      if (store.name !== target) return add(value);
+      const copy = structuredClone(value);
+      const changed = target === 'trash' ? copy.workout : copy;
+      changed.blocks[0].exercises[0].results[0].timeCs++;
+      return add(copy);
+    }, action);
+    await corrupt('trash', () => rejects(first.deleteWorkout(a), /прервана/));
+    equal((await first.getAll()).workouts, [a]);
+    equal(await first.listTrash(), []);
+    await first.deleteWorkout(a);
+    const [entry] = await first.listTrash();
+    await corrupt('workouts', () => rejects(first.restoreWorkout(entry.trashId), /прервана/));
+    equal((await first.getAll()).workouts, []);
+    equal(await first.listTrash(), [entry]);
+  },
+  async 'legacy timed rows restore with their original result identifiers and times'() {
+    const old = { id: 'old', date: a.date, createdAt: a.createdAt, type: 'timed',
+      distance: 100, duration: 108, style: 'freestyle', comment: 'Тест' };
+    const original = JSON.stringify({ version: 1, workouts: [old] });
+    for (const migrate of [false, true]) {
+      const f = migrationFixture(original);
+      if (migrate) await f.migrate();
+      await f.open().deleteWorkout(parseBackup(original)[0]);
+      const [entry] = await f.open().listTrash();
+      equal(entry.workout, parseBackup(original)[0]);
+      await f.open().restoreWorkout(entry.trashId);
+      equal((await f.open().getAll()).workouts, parseBackup(original));
+      if (migrate) equal(await raw(f.name, table => table.get(old.id)), old);
+    }
+  },
+  async 'purge and clear do not affect newer deletions or the active diary'() {
+    for (const migrate of [false, true]) {
+      const f = migrationFixture();
+      if (migrate) await f.migrate();
+      const store = f.open();
+      await store.deleteWorkout(a);
+      const [old] = await store.listTrash();
+      await f.open().deleteWorkout(b);
+      await rejects(store.clearTrash([old.trashId]), /изменилась/);
+      equal((await store.listTrash()).length, 2);
+      await store.purgeWorkout(old.trashId);
+      await store.saveWorkout(a);
+      await store.deleteWorkout(a);
+      await rejects(store.purgeWorkout(old.trashId), /изменилась/);
+      const entries = await store.listTrash();
+      equal(entries.length, 2);
+      await store.clearTrash(entries.map(row => row.trashId));
+      equal(await store.listTrash(), []);
+      equal((await store.getAll()).workouts, []);
+    }
+  },
+  async 'the 30-day cutoff blocks restoration and removes expired rows only'() {
+    const f = migrationFixture();
+    await f.open().deleteWorkout(a);
+    await f.open().deleteWorkout(b);
+    const rows = await raw(f.name, store => store.getAll(), 'trash');
+    const old = rows.find(row => row.workoutId === a.id);
+    old.deletedAt = new Date(Date.now() - 30 * 86400000).toISOString();
+    await raw(f.name, store => store.put(old), 'trash');
+    await rejects(f.open().restoreWorkout(old.trashId), /изменилась/);
+    await f.open().pruneTrash();
+    equal((await raw(f.name, store => store.getAll(), 'trash')).map(row => row.workoutId), [b.id]);
+    await f.migrate();
+    const [entry] = await f.open().listTrash();
+    await f.open().restoreWorkout(entry.trashId);
+    equal((await f.open().getAll()).workouts, [b]);
+  },
   async 'local import saves the exact previous source, restore is reversible and export stays v4'() {
     const original = backupJSON([a, b]);
     const f = migrationFixture(original);
@@ -458,14 +672,14 @@ export const cases = {
     await rejects(f.open().saveWorkout(a), /прочитать/);
     equal(f.source(), original);
   },
-  async 'v2 stores individual workouts by ID, preserves order and returns previous data'() {
+  async 'v3 stores individual workouts by ID, preserves order and returns previous data'() {
     const { name, first, open } = fixture();
     const empty = await first.getAll();
     equal(empty.workouts, []);
     const saved = await first.replaceAll([a, b], empty.revision);
     equal(await open().getAll(), { workouts: [a, b], revision: saved.revision });
     equal(await raw(name, (store, db) => {
-      equal(db.version, 2);
+      equal(db.version, 3);
       equal(store.keyPath, 'id');
       return store.getAll();
     }), [b, a]);
@@ -608,7 +822,7 @@ export const cases = {
     const { name, first } = fixture();
     const saved = await first.saveWorkout(a);
     await new Promise((resolve, reject) => {
-      const upgrade = indexedDB.open(name, 3);
+      const upgrade = indexedDB.open(name, 4);
       upgrade.onerror = () => reject(upgrade.error);
       upgrade.onsuccess = () => { upgrade.result.close(); resolve(); };
     });
@@ -617,7 +831,7 @@ export const cases = {
     const write = await rejects(first.replaceAll([b], saved.revision), /./);
     equal(write.name, 'VersionError');
     equal(await raw(name, (store, db) => {
-      equal(db.version, 3);
+      equal(db.version, 4);
       return store.getAll();
     }), [a]);
   },

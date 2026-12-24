@@ -2,9 +2,29 @@
 // exercises real snapshot transactions, aborts, quotas and schema upgrades.
 export function isolatedSnapshots() {
   const rows = [];
+  const trash = new Map();
   const db = {
     close() {},
     transaction(name) {
+      if (name === 'trash') {
+        const request = result => {
+          const req = { result: structuredClone(result) };
+          queueMicrotask(() => req.onsuccess?.());
+          return req;
+        };
+        const store = {
+          getAll: () => request([...trash.values()]),
+          get: key => request(trash.get(key)),
+          add: row => trash.set(row.trashId, structuredClone(row)),
+          put: row => trash.set(row.trashId, structuredClone(row)),
+          delete: key => trash.delete(key),
+          index: () => ({ getAll: flag => request([...trash.values()].filter(row => row.pending === flag)) }),
+        };
+        const tx = { objectStore: () => store, abort() { tx.aborted = true; } };
+        store.transaction = tx;
+        queueMicrotask(() => queueMicrotask(() => tx.aborted ? tx.onabort() : tx.oncomplete()));
+        return tx;
+      }
       if (name !== 'snapshots') throw new Error('Unexpected store ' + name);
       const tx = { objectStore: () => store, abort() { tx.aborted = true; } };
       const store = {

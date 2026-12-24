@@ -1,4 +1,5 @@
-import { createWorkoutStore, DiaryReadError, MIGRATION_KEY, parseStoredWorkouts, STORAGE_KEY, workoutLocks } from './storage.js';
+import { createWorkoutStore, DiaryReadError, MIGRATION_KEY, parseStoredWorkouts, readWorkouts, STORAGE_KEY, workoutLocks } from './storage.js';
+import { settleLocalTrash } from './workout-trash.js';
 import { copyDiaryToEmptyDatabase, createIndexedDBWorkoutStore } from './indexeddb-store.js';
 import { existingMigration } from './diary-snapshots.js';
 
@@ -51,6 +52,7 @@ export function createDiaryStore(options = {}) {
     },
   };
   for (const method of ['getAll', 'getBackup', 'saveWorkout', 'deleteWorkout', 'replaceAll',
+    'listTrash', 'pruneTrash', 'restoreWorkout', 'purgeWorkout', 'clearTrash',
     'listSnapshots', 'previewSnapshot', 'restoreSnapshot', 'getSnapshotSource']) {
     store[method] = async (...args) => (await select())[method](...args);
   }
@@ -64,7 +66,8 @@ export async function migrateToIndexedDB(options = {}) {
   return locks.request(STORAGE_KEY, { mode: 'exclusive' }, async () => {
     const storage = (options.getStorage ?? browserStorage)();
     const current = marker(storage);
-    const existing = current?.phase === 'active' ? current.id : !current && await existingMigration(options);
+    const existing = current?.phase === 'active' ? current.id : !current &&
+      await existingMigration(options, db => settleLocalTrash(db, () => readWorkouts(storage)));
     if (existing) {
       // Even an empty, edited or unavailable database supersedes the old copy.
       const store = createIndexedDBWorkoutStore({ ...options, migrationId: existing });

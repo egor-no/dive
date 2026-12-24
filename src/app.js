@@ -18,6 +18,7 @@ import {
 } from './storage.js';
 import { createDiaryStore } from './diary-migration.js';
 import { SNAPSHOT_LIMIT, SNAPSHOT_BYTES } from './diary-snapshots.js';
+import { TRASH_DAYS } from './workout-trash.js';
 import { editorHTML, mountEditor, newBlock } from './editor.js';
 import { updateLibraryFavorite } from './favorites.js';
 import { openFavoriteLibrary } from './favorites-ui.js';
@@ -123,7 +124,8 @@ async function persist(change) {
   try {
     dialogs.forEach(dialog => { dialog.inert = true; });
     let saved;
-    if (change.snapshot) saved = await store.restoreSnapshot(change.snapshot.id, change.expectedRevision, change.snapshot.checksum);
+    if (change.trashId) saved = await store.restoreWorkout(change.trashId);
+    else if (change.snapshot) saved = await store.restoreSnapshot(change.snapshot.id, change.expectedRevision, change.snapshot.checksum);
     else if (change.type === 'import') saved = await store.replaceAll(change.workouts, change.expectedRevision);
     else if (change.after) saved = await store.saveWorkout(change.after, change.before);
     else saved = await store.deleteWorkout(change.before);
@@ -766,7 +768,7 @@ function showDay(date) {
 }
 function confirmDelete(w) {
   const id = w.id;
-  openModal('Удалить тренировку?', `<p class="modal-subtitle">${dateLabel(w.date)} · ${distanceLabel(totalDistance(w))}. Эта запись исчезнет из дневника и статистики.</p><div id="delete-error" class="form-error" role="alert" hidden></div><div class="modal-actions"><button class="button secondary" data-action="detail" data-id="${esc(id)}">Оставить</button><button class="button danger" id="confirm-delete">${icon('trash')}Удалить запись</button></div>`);
+  openModal('Удалить тренировку?', `<p class="modal-subtitle">${dateLabel(w.date)} · ${distanceLabel(totalDistance(w))}. Эта запись исчезнет из дневника и статистики.${demo ? '' : ` В течение ${TRASH_DAYS} дней её можно восстановить из корзины в разделе «Ваши данные».`}</p><div id="delete-error" class="form-error" role="alert" hidden></div><div class="modal-actions"><button class="button secondary" data-action="detail" data-id="${esc(id)}">Оставить</button><button class="button danger" id="confirm-delete">${icon('trash')}Удалить запись</button></div>`);
   document.querySelector('#confirm-delete').addEventListener('click', async () => {
     try { await persist({ before: w }); closeModal(); render(); toast('Тренировка удалена'); }
     catch (error) { const element = document.querySelector('#delete-error'); element.hidden = false; element.textContent = error.message; }
@@ -804,6 +806,7 @@ function showSettings() {
     <div class="settings-item"><div><h3>Восстановление из файла</h3><p>JSON до ${MAX_BACKUP_MIB} МиБ. Перед заменой покажем состав копии.</p></div><button class="button secondary small" data-action="choose-import" ${demo ? 'disabled' : ''}>${icon('upload')}Импорт</button><input id="import-file" type="file" accept=".json,application/json" hidden></div>
     <div id="import-error" class="form-error" role="alert" hidden></div>
     ${demo ? '' : `<div class="settings-item"><div><h3>Снимки дневника</h3><p>Сохраняются на этом устройстве перед импортом и восстановлением.</p></div><button class="button secondary small" data-action="snapshots">Открыть</button></div>`}
+    ${demo ? '' : `<div class="settings-item"><div><h3>Корзина</h3><p>Удалённые тренировки хранятся ${TRASH_DAYS} дней.</p></div><button class="button secondary small" data-action="trash">${icon('trash')}Открыть</button></div>`}
     <div class="settings-item"><div><h3>Посмотреть пример</h3><p>Знакомство с заполненным дневником.<br>Ваши записи останутся на месте.</p></div><button class="button secondary small" data-action="${demo ? 'demo-off' : 'demo-on'}">${demo ? 'Выйти' : 'Открыть'}</button></div>
     <div class="settings-footnote"><strong>Как считаем регулярность</strong><p>Если вы плавали хотя бы в два разных дня, мы считаем средний интервал между днями тренировок за всю историю и округляем его вверх до целого дня. Напоминание появляется, когда с последней тренировки прошло столько дней или больше.</p><p>Нырок · версия 1.0 · всё в вашем ритме</p></div>`);
   document.querySelector('#import-file').addEventListener('change', async event => {
@@ -819,6 +822,64 @@ function showSettings() {
     } catch (error) { errorBox.textContent = error.message; errorBox.hidden = false; event.target.value = ''; }
   });
 }
+async function showTrash() {
+  if (demo) return;
+  openModal('Корзина', `<p class="modal-subtitle">Тренировку можно восстановить в течение ${TRASH_DAYS} дней после удаления.</p>
+    <div id="trash-list" aria-live="polite">Загрузка…</div>
+    <p id="trash-error" class="form-error" role="alert" hidden></p>
+    <div class="modal-actions between"><button class="button secondary" data-action="settings">Назад</button>
+      <button class="button danger-quiet" id="clear-trash" disabled>Очистить корзину</button></div>`);
+  const list = modalRoot.querySelector('#trash-list');
+  const clear = modalRoot.querySelector('#clear-trash');
+  const error = modalRoot.querySelector('#trash-error');
+  try {
+    const entries = await store.listTrash();
+    if (!list.isConnected) return;
+    list.innerHTML = entries.map(({ workout, deletedAt, trashId }) => `<div class="settings-item trash-item">
+      <div><h3>${esc(workout.title || 'Тренировка')}</h3>
+      <p>${dateLabel(workout.date, { day: 'numeric', month: 'long', year: 'numeric' })} · ${distanceLabel(totalDistance(workout))}<br>
+      Удалена ${esc(new Date(deletedAt).toLocaleString('ru-RU'))}</p></div>
+      <div class="trash-actions"><button class="button secondary small" data-restore="${esc(trashId)}">Восстановить</button>
+      <button class="button danger-quiet small" data-purge="${esc(trashId)}">Удалить навсегда</button></div></div>`).join('')
+      || '<p class="modal-subtitle">Корзина пуста.</p>';
+    clear.disabled = !entries.length;
+    clear.addEventListener('click', () => confirmPurge(entries));
+    list.addEventListener('click', async event => {
+      const button = event.target.closest('[data-restore], [data-purge]');
+      if (!button || button.disabled) return;
+      if (button.dataset.purge) return confirmPurge(entries, button.dataset.purge);
+      try {
+        await persist({ trashId: button.dataset.restore });
+        render();
+        await showTrash();
+        toast('Тренировка восстановлена');
+      } catch (reason) { error.textContent = reason.message; error.hidden = false; }
+    });
+  } catch (reason) { list.textContent = reason.message; }
+}
+
+function confirmPurge(entries, trashId) {
+  const workout = entries.find(entry => entry.trashId === trashId)?.workout;
+  if (trashId && !workout) return;
+  const title = workout ? 'Удалить тренировку навсегда?' : 'Очистить корзину?';
+  const label = workout ? `${workout.title || 'Тренировка'} · ${dateLabel(workout.date)}` :
+    `${entries.length} ${plural(entries.length, 'тренировка', 'тренировки', 'тренировок')}`;
+  openModal(title, `<p class="modal-subtitle">${esc(label)}. Восстановить ${workout ? 'запись' : 'эти записи'} из корзины больше не получится.</p>
+    <p id="purge-error" class="form-error" role="alert" hidden></p>
+    <div class="modal-actions"><button class="button secondary" data-action="trash">Отмена</button>
+      <button class="button danger" id="confirm-purge">${workout ? 'Удалить навсегда' : 'Очистить корзину'}</button></div>`);
+  const confirm = modalRoot.querySelector('#confirm-purge');
+  const error = modalRoot.querySelector('#purge-error');
+  confirm.addEventListener('click', async () => {
+    confirm.disabled = true;
+    try {
+      if (trashId) await store.purgeWorkout(trashId);
+      else await store.clearTrash(entries.map(entry => entry.trashId));
+      if (confirm.isConnected) await showTrash();
+    } catch (reason) { error.textContent = reason.message; error.hidden = false; }
+  });
+}
+
 async function showSnapshots() {
   if (demo) return;
   openModal('Снимки дневника', `<p class="modal-subtitle">До ${SNAPSHOT_LIMIT} последних снимков общим объёмом до ${SNAPSHOT_BYTES / 1024 / 1024} МиБ. Очистка данных браузера удалит их вместе с дневником.</p>
@@ -962,6 +1023,7 @@ document.addEventListener('click', async event => {
   }
   else if (action === 'settings') showSettings();
   else if (action === 'snapshots') await showSnapshots();
+  else if (action === 'trash') await showTrash();
   else if (action === 'snapshot-preview' || action === 'snapshot-source') await selectSnapshot(Number(id), action === 'snapshot-source');
   else if (action === 'export') {
     if (storageError) return toast('Не удалось прочитать дневник. Обычный экспорт недоступен.');
@@ -1036,7 +1098,11 @@ async function refreshDiary({ initial = false, backup = false } = {}) {
 }
 store.subscribe(() => refreshDiary());
 await refreshDiary({ initial: true });
+function pruneTrash() {
+  if (!storageError && !store.readOnlyMessage) store.pruneTrash().catch(() => {}); // Retry on the next access.
+}
+pruneTrash();
 setInterval(() => {
   const now = dateKey();
-  if (now !== today) { today = now; render(); }
+  if (now !== today) { today = now; render(); pruneTrash(); }
 }, 30000);

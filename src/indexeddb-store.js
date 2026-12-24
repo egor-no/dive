@@ -1,20 +1,22 @@
 import { backupJSON, MAX_WORKOUTS, normalizeLegacyResultMode, parseBackup, validateWorkout } from './domain.js';
 import { applyWorkoutChange, backupBlob, DiaryReadError, prepareDiaryWrite } from './storage.js';
 import { DEFAULT_NAME, openDatabase, appendSnapshot, makeSnapshot, snapshotArchive } from './diary-snapshots.js';
+import { addChecked, manageTrash, restoreInto, trashEntry } from './workout-trash.js';
 
 // Both stores share the transaction scope. Queue writes synchronously in the
 // last read callback, while IndexedDB still considers the transaction active.
-function transact(db, mode, action, verify, archiving = false) {
+function transact(db, mode, action, verify, auxiliary, trashId) {
   return new Promise((resolve, reject) => {
     // Ask for durable commit before the migration can become authoritative.
     const stores = ['workouts', 'meta'];
-    if (archiving) stores.push('snapshots');
-    const tx = db.transaction(stores, mode, verify || archiving ? { durability: 'strict' } : undefined);
+    if (auxiliary) stores.push(auxiliary);
+    const tx = db.transaction(stores, mode, verify || auxiliary ? { durability: 'strict' } : undefined);
     let result, failure;
     tx.oncomplete = () => resolve(result);
     tx.onabort = () => reject(failure ?? tx.error ?? new Error('Транзакция прервана. Изменения не сохранены.'));
     const records = tx.objectStore('workouts');
     const meta = tx.objectStore('meta');
+    const selected = trashId ? tx.objectStore('trash').get(trashId) : null;
     function read(callback) {
       const rows = records.getAll();
       const state = meta.get('diary');
@@ -24,7 +26,7 @@ function transact(db, mode, action, verify, archiving = false) {
       };
     }
     read((rows, state) => {
-      result = action(rows, state, records, meta);
+      result = action(rows, state, records, meta, selected?.result);
       // A mismatch must abort the same transaction that inserted the records.
       if (verify) read(verify);
     });
@@ -147,15 +149,15 @@ export function createIndexedDBWorkoutStore({ name = DEFAULT_NAME, getFactory = 
   const channelName = `nyrok:diary:${name}`;
   const archive = snapshotArchive({ name, getFactory });
 
-  async function run(mode, action, archiving = false, verify) {
+  async function run(mode, action, auxiliary, verify, trashId) {
     const db = await openDatabase(getFactory(), name);
     try {
-      return await transact(db, mode, (rows, state, records, meta) => {
+      return await transact(db, mode, (rows, state, records, meta, selected) => {
         if (migrationId && state?.migrationId !== migrationId) {
           throw new DiaryReadError(new Error('Не найдена перенесённая база дневника.'));
         }
-        return action(rows, state, records, meta);
-      }, verify, archiving);
+        return action(rows, state, records, meta, selected);
+      }, verify, auxiliary, trashId);
     }
     finally { db.close(); }
   }
@@ -181,6 +183,8 @@ export function createIndexedDBWorkoutStore({ name = DEFAULT_NAME, getFactory = 
   async function commit(change) {
     let saved;
     const replacing = change.type === 'import';
+    const restoring = change.type === 'restore';
+    const deleting = !replacing && !restoring && !change.after;
     try {
       let protection;
       if (replacing) {
@@ -192,7 +196,7 @@ export function createIndexedDBWorkoutStore({ name = DEFAULT_NAME, getFactory = 
         });
         protection = await makeSnapshot('indexeddb', original.data, original.count, change.selected ? 'restore' : 'import');
       }
-      saved = await run('readwrite', (rows, state, records, meta) => {
+      saved = await run('readwrite', (rows, state, records, meta, selected) => {
         let current;
         try { current = snapshot(rows, state); }
         catch (error) {
@@ -202,10 +206,14 @@ export function createIndexedDBWorkoutStore({ name = DEFAULT_NAME, getFactory = 
         if (replacing && (current.revision !== change.expectedRevision || protection.data !== JSON.stringify({ state, rows }))) {
           throw new Error('Дневник изменился в другой вкладке. Импорт отменён. Проверьте дневник и выберите файл заново.');
         }
-        const next = replacing ? change.workouts : applyWorkoutChange(current.workouts, change);
+        const next = replacing ? change.workouts : restoring ? restoreInto(current.workouts, selected)
+          : applyWorkoutChange(current.workouts, change);
         const { workouts } = prepareDiaryWrite(next);
         if (state?.migrationId) {
           retainExtras(next, workouts);
+          if (restoring && selected.version >= 3) {
+            retainExtras(selected.workout, workouts.find(item => item.id === selected.workoutId));
+          }
           backupBlob(workouts);
         }
         const revision = crypto.randomUUID();
@@ -213,9 +221,17 @@ export function createIndexedDBWorkoutStore({ name = DEFAULT_NAME, getFactory = 
           appendSnapshot(records.transaction, protection, change.selected);
           records.clear();
           for (const workout of change.original?.rows ?? workouts) records.add(workout);
+        } else if (restoring) {
+          // add() also enforces uniqueness at the database level.
+          addChecked(records, selected.workout, selected.workoutId);
+          records.transaction.objectStore('trash').delete(selected.trashId);
         } else if (change.after) {
           records.put(workouts.find(item => item.id === change.after.id));
         } else {
+          const id = change.before.id;
+          const version = state.legacyIds?.includes(id) ? state.legacyVersion : 4;
+          const entry = trashEntry(rows.find(row => row.id === id), state.order.indexOf(id), version);
+          addChecked(records.transaction.objectStore('trash'), entry, entry.trashId);
           records.delete(change.before.id);
         }
         const updated = { revision, order: workouts.map(item => item.id) };
@@ -228,14 +244,21 @@ export function createIndexedDBWorkoutStore({ name = DEFAULT_NAME, getFactory = 
           updated.legacyVersion = state.legacyVersion;
           updated.legacyIds = state.legacyIds.filter(id => id !== change.before?.id);
         }
+        if (restoring && selected.version < 3) {
+          if (updated.legacyIds?.length && updated.legacyVersion !== selected.version) {
+            throw new Error('Не удалось совместить версии старых записей. Тренировка осталась в корзине.');
+          }
+          updated.legacyVersion = selected.version;
+          updated.legacyIds = [...(updated.legacyIds ?? []), selected.workoutId];
+        }
         meta.put(updated, 'diary');
         return { workouts, revision, previous: replacing ? undefined : current.workouts };
-      }, replacing, change.original && ((rows, state) => {
+      }, replacing ? 'snapshots' : (deleting || restoring) ? 'trash' : null, change.original && ((rows, state) => {
         if (JSON.stringify(orderedRows(rows, state)) !== JSON.stringify(change.original.rows) ||
             JSON.stringify(snapshot(rows, state).workouts) !== JSON.stringify(change.workouts)) {
           throw new Error('Восстановленные записи не совпадают со снимком. Дневник не изменён.');
         }
-      }));
+      }), change.trashId);
     } catch (error) {
       if (error.name === 'QuotaExceededError') {
         throw new Error('В хранилище браузера недостаточно места. Изменения не сохранены.', { cause: error });
@@ -259,6 +282,14 @@ export function createIndexedDBWorkoutStore({ name = DEFAULT_NAME, getFactory = 
     async deleteWorkout(before) {
       if (!before?.id) throw new Error('Для удаления нужна исходная тренировка.');
       return commit({ before: structuredClone(before) });
+    },
+    listTrash: () => manageTrash({ name, getFactory }, 'list'),
+    pruneTrash: () => manageTrash({ name, getFactory }, 'prune'),
+    purgeWorkout: trashId => manageTrash({ name, getFactory }, 'purge', [trashId]),
+    clearTrash: ids => manageTrash({ name, getFactory }, 'clear', [...ids]),
+    async restoreWorkout(trashId) {
+      if (!trashId) throw new Error('Выберите запись в корзине.');
+      return commit({ type: 'restore', trashId });
     },
     async replaceAll(workouts, expectedRevision) {
       if (expectedRevision === undefined) throw new Error('Нет доступа к дневнику. Проверьте разрешения браузера и откройте приложение заново.');
