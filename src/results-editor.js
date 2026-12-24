@@ -68,8 +68,10 @@ export function withExerciseResults(workout, exerciseId, draft, createId) {
   return { ...workout, blocks };
 }
 export function resultsEditorHTML(exercise, rounds, open = false) {
-  if (!exercise.resultState) exercise = normalizeLegacyResultMode(exercise);
-  const draft = exercise.resultState?.draft ?? resultDraft(exercise);
+  // Persisted exercises always have results. Only unfinished form rows use resultState.
+  const state = Array.isArray(exercise.results) ? null : exercise.resultState;
+  if (!state) exercise = normalizeLegacyResultMode(exercise);
+  const draft = state?.draft ?? resultDraft(exercise);
   const repeats = exercise.repeats ?? 1;
   const single = rounds * repeats === 1;
   return `<details class="inline-results" data-single="${single}" ${open || single ? 'open' : ''}><summary>Время <span class="result-count">${esc(resultOverview(draft, rounds, repeats).label)}</span></summary><div class="results-body">

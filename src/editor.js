@@ -125,7 +125,7 @@ export function mountEditor(w, { today, onSave, onDiscard, persisted = false, ge
     form.querySelector('#manual-distance-field').hidden = blocks().length > 0;
     form.querySelector('#calculated-distance').textContent = blocks().length ? `Всего: ${distance} м` : '';
   };
-  const mountExercise = (card, exercise, rounds) => resultEditors.set(exercise.id, mountResultsEditor(card.querySelector('.inline-results'), exercise, rounds, update, exercise.resultState));
+  const mountExercise = (card, exercise, rounds, state) => resultEditors.set(exercise.id, mountResultsEditor(card.querySelector('.inline-results'), exercise, rounds, update, state));
   const structureError = message => {
     const error = form.querySelector('#form-error');
     error.textContent = message; error.hidden = false; error.focus();
@@ -196,7 +196,7 @@ export function mountEditor(w, { today, onSave, onDiscard, persisted = false, ge
     exercises(b).forEach((e, j) => {
       const exercise = block.exercises[j];
       if (draft) restoreFields(e, exercise.fields);
-      mountExercise(e, exercise, block.rounds);
+      mountExercise(e, exercise, block.rounds, draft ? exercise.resultState : undefined);
     });
   });
   if (draft) form.querySelectorAll('details').forEach((item, i) => { item.open = draft.expanded[i]; });

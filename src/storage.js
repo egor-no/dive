@@ -1,4 +1,4 @@
-import { backupJSON, parseBackup, MAX_WORKOUTS, validateWorkout } from './domain.js';
+import { backupJSON, parseBackup, MAX_WORKOUTS, validateStoredWorkout } from './domain.js';
 import { existingMigration, makeSnapshot, snapshotArchive } from './diary-snapshots.js';
 import { manageTrash, moveLocalWorkout, restoreInto, settleLocalTrash, trashEntry } from './workout-trash.js';
 export const STORAGE_KEY = 'nyrok.workouts.v1';
@@ -49,7 +49,7 @@ function sameDiary(raw, expected) {
 // Both backends must accept only diaries that can be exported and restored.
 export function prepareDiaryWrite(workouts) {
   if (workouts.length > MAX_WORKOUTS) throw new Error('Дневник вмещает до 10 000 записей. Экспортируйте резервную копию.');
-  const normalized = workouts.map(workout => validateWorkout(workout));
+  const normalized = workouts.map(workout => validateStoredWorkout(workout));
   const ids = new Set(normalized.map(workout => workout.id));
   if (ids.size !== normalized.length) throw new Error('Идентификаторы записей должны быть уникальны.');
   const raw = backupJSON(normalized, { compact: true });
@@ -94,7 +94,8 @@ export function applyWorkoutChange(current, { before, after }) {
       : 'Тренировка изменена или удалена в другой вкладке. Удаление отменено. Проверьте запись в дневнике.');
   }
   if (!after) return current.filter(item => item.id !== id);
-  return current.map(item => item.id === id ? after : item);
+  const edited = validateStoredWorkout(after, undefined, actual);
+  return current.map(item => item.id === id ? edited : item);
 }
 
 export async function commitWorkouts(storage, change, locks = workoutLocks(), options = {}) {

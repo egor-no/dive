@@ -1,4 +1,4 @@
-import { backupJSON, MAX_WORKOUTS, normalizeLegacyResultMode, parseBackup, validateWorkout } from './domain.js';
+import { backupJSON, MAX_WORKOUTS, normalizeLegacyResultMode, parseBackup, validateStoredWorkout } from './domain.js';
 import { applyWorkoutChange, backupBlob, DiaryReadError, prepareDiaryWrite } from './storage.js';
 import { DEFAULT_NAME, openDatabase, appendSnapshot, makeSnapshot, snapshotArchive } from './diary-snapshots.js';
 import { addChecked, manageTrash, restoreInto, trashEntry } from './workout-trash.js';
@@ -48,16 +48,6 @@ function orderedRows(rows, state) {
   });
 }
 
-// Validation constructs new objects. Keep additional JSON fields on migrated
-// records, including nested block, exercise and result metadata.
-function retainExtras(source, target) {
-  if (!source || !target || typeof source !== 'object' || typeof target !== 'object') return;
-  for (const [key, value] of Object.entries(source)) {
-    if (Object.hasOwn(target, key)) retainExtras(value, target[key]);
-    else Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
-  }
-}
-
 function readLegacyRow(row, version) {
   return parseBackup(JSON.stringify({ version, workouts: [row] }))[0];
 }
@@ -70,9 +60,8 @@ function snapshot(rows, state) {
     const legacy = new Set(state?.legacyIds);
     const workouts = orderedRows(rows, state).map(row => {
       if (legacy.has(row.id)) return readLegacyRow(row, state.legacyVersion);
-      const workout = validateWorkout(row);
+      const workout = validateStoredWorkout(row);
       for (const block of workout.blocks) block.exercises = block.exercises.map(normalizeLegacyResultMode);
-      if (state.migrationId) retainExtras(row, workout);
       return workout;
     });
     return { workouts, revision: state?.revision ?? null };
@@ -109,7 +98,6 @@ function decodeSnapshot(entry) {
 export async function copyDiaryToEmptyDatabase({ name = DEFAULT_NAME, getFactory = () => globalThis.indexedDB },
   source, expected, migrationId, checkSource, markPending) {
   const original = JSON.stringify(source.workouts);
-  if (source.version >= 3) retainExtras(source.workouts, expected);
   backupBlob(expected);
   const expectedView = JSON.stringify(expected);
   const verify = (rows, state) => {
@@ -209,13 +197,7 @@ export function createIndexedDBWorkoutStore({ name = DEFAULT_NAME, getFactory = 
         const next = replacing ? change.workouts : restoring ? restoreInto(current.workouts, selected)
           : applyWorkoutChange(current.workouts, change);
         const { workouts } = prepareDiaryWrite(next);
-        if (state?.migrationId) {
-          retainExtras(next, workouts);
-          if (restoring && selected.version >= 3) {
-            retainExtras(selected.workout, workouts.find(item => item.id === selected.workoutId));
-          }
-          backupBlob(workouts);
-        }
+        if (state?.migrationId) backupBlob(workouts);
         const revision = crypto.randomUUID();
         if (replacing) {
           appendSnapshot(records.transaction, protection, change.selected);

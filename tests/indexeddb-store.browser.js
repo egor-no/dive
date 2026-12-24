@@ -8,6 +8,7 @@ import { statisticsData } from '../src/statistics.js';
 import { monthlyReport } from '../src/monthly-summary.js';
 import { yearlyReport } from '../src/yearly-summary.js';
 import { autosaveDraft, createDraftStore } from '../src/workout-drafts.js';
+import { resultDraft, withExerciseResults } from '../src/results-editor.js';
 
 const workout = id => validateWorkout({
   id, date: '2020-02-03', createdAt: '2020-02-03T10:00:00Z', title: 'Серия', comment: '',
@@ -17,6 +18,33 @@ const workout = id => validateWorkout({
   }] }],
 });
 const a = workout('z'), b = workout('a');
+function extendedWorkout() {
+  const row = structuredClone(a);
+  const block = row.blocks[0], exercise = block.exercises[0];
+  row.extra = { tags: ['вода', '2020'] };
+  block.favorite = true;
+  block.favoriteName = 'Основная серия';
+  block.extra = { pool: 25 };
+  exercise.favorite = true;
+  exercise.extra = { lane: 3 };
+  exercise.results[0].extra = { note: 'Второй проход' };
+  return row;
+}
+
+function checkReports(rows, expected, monthCount, bestCs) {
+  const today = '2020-12-31';
+  const views = data => [
+    statisticsData(data, 'all', today), monthlyReport(data, '2020-02', today),
+    yearlyReport(data, 2020, today), favoriteLibrary(data), favoriteLibrary(data, 'exercise'),
+  ];
+  const actual = views(rows);
+  const [stats, month, year] = actual;
+  equal([stats.stats.distance, stats.records[0].timeCs], [expected.length * 200, bestCs]);
+  equal([month.trainingCount, month.distance, year.distance, year.months[1].distance],
+    [monthCount, monthCount * 200, monthCount * 200, monthCount * 200]);
+  equal(rows, expected);
+  equal(actual, views(expected));
+}
 function fixture() {
   const name = 'nyrok-test-' + crypto.randomUUID();
   const open = () => createIndexedDBWorkoutStore({ name });
@@ -81,7 +109,134 @@ async function until(check, label) {
   throw new Error('Timeout: ' + label);
 }
 
+// Continue the disposable profile's reload scenario in two independent app documents.
+async function checkMigratedEditors(original) {
+  const before = structuredClone(original);
+  const exercise = before.blocks[0].exercises[0];
+  exercise.results[0].extra = { source: 'watch' };
+  // An extension with the same name as a draft field must not replace saved times.
+  exercise.resultState = { draft: { mode: 'best', entries: [] } };
+  await createDiaryStore().saveWorkout(before, original);
+  const source = localStorage.getItem(STORAGE_KEY);
+  equal(await migrateToIndexedDB(), { status: 'migrated', count: 1 });
+  const diary = createDiaryStore();
+  const drafts = createDraftStore();
+  const frames = [document.createElement('iframe'), document.createElement('iframe')];
+  const [left, right] = frames.map(frame => selector => frame.contentDocument.querySelector(selector));
+  const edit = (find, name, value) => {
+    const input = find('[name="' + name + '"]');
+    input.value = value;
+    for (const type of ['input', 'change']) input.dispatchEvent(new Event(type, { bubbles: true }));
+  };
+  try {
+    for (const frame of frames) {
+      frame.src = '/draft-test#diary';
+      document.body.append(frame);
+    }
+    for (const find of [left, right]) {
+      await until(() => find('[data-action="detail"]'), 'migrated diary');
+      find('[data-action="detail"]').click();
+      find('[data-action="edit"]').click();
+      edit(find, 'result-block-round', '2');
+      equal(find('[name="result-time"]').value, '0:37.12');
+    }
+    edit(right, 'title', 'Незавершённая версия');
+    edit(right, 'result-time', '0:3');
+    frames[1].contentWindow.dispatchEvent(new Event('pagehide'));
+    await until(async () => (await drafts.list()).length === 1, 'migrated draft');
+    edit(left, 'title', 'Изменено в первой вкладке');
+    left('#workout-form [type="submit"]').click();
+    await until(() => !left('#workout-form'), 'first tab commit');
+    await until(() => right('#diary-results').textContent.includes('Изменено в первой вкладке'), 'other tab refresh');
+    equal(right('[name="result-time"]').value, '0:3');
+    frames[1].contentWindow.location.reload();
+    await until(() => right('[data-resume]'), 'migrated reload');
+    right('[data-resume]').click();
+    equal(right('[name="result-time"]').value, '0:3');
+    edit(right, 'result-time', '36.99');
+    right('#workout-form [type="submit"]').click();
+    await until(() => right('#form-error')?.textContent.includes('вкладке'), 'competing submit rejected');
+    equal((await diary.getAll()).workouts, [{ ...before, title: 'Изменено в первой вкладке' }]);
+    equal(localStorage.getItem(STORAGE_KEY), source);
+    await until(async () => (await drafts.list())[0]?.state.blocks[0].exercises[0].resultState.draft.entries[0].value === '36.99', 'conflict draft retained');
+  } finally { frames.forEach(frame => frame.remove()); }
+}
+
 export const cases = {
+  async 'migrated diary survives writes, competing tabs, trash, JSON import and snapshot restore with identical reports'() {
+    const first = extendedWorkout();
+    const past = { ...b, date: '2019-12-31' };
+    past.blocks = structuredClone(b.blocks);
+    past.blocks[0].exercises[0].results[0].timeCs = 4000;
+    const source = backupJSON([past, first]);
+    const f = migrationFixture(source);
+    await f.migrate();
+    const left = f.open(), right = f.open();
+    const verify = async (expected, bestCs) => {
+      checkReports((await f.open().getAll()).workouts, expected, expected.length - 1, bestCs);
+      equal(f.source(), source);
+    };
+    await verify([past, first], 3871);
+    const added = { ...workout('third'), date: '2020-02-04' };
+    await left.saveWorkout(added);
+    const edited = structuredClone(added);
+    edited.blocks[0].exercises[0].results[0].timeCs = 3870;
+    await right.saveWorkout(edited, added);
+    await rejects(left.deleteWorkout(added), /изменена|вкладке/);
+    await verify([past, first, edited], 3870);
+    await left.deleteWorkout(first);
+    await verify([past, edited], 3870);
+    const [deleted] = await right.listTrash();
+    await right.restoreWorkout(deleted.trashId);
+    await verify([past, first, edited], 3870);
+    const file = await (await left.getBackup()).blob.text();
+    equal(JSON.parse(file).workouts, [past, first, edited]);
+    await left.deleteWorkout(edited);
+    await verify([past, first], 3871);
+    await right.replaceAll(parseBackup(file), (await right.getAll()).revision);
+    await verify([past, first, edited], 3870);
+    const [snapshot] = await right.listSnapshots();
+    const preview = await left.previewSnapshot(snapshot.id);
+    equal(preview.workouts, [past, first]);
+    await left.restoreSnapshot(snapshot.id, (await left.getAll()).revision, preview.checksum);
+    await verify([past, first], 3871);
+  },
+  async 'editing a migrated result keeps extensions on the same IDs when a preceding result is added'() {
+    const first = extendedWorkout();
+    const f = migrationFixture(backupJSON([first]));
+    await f.migrate();
+    const store = f.open();
+    const [before] = (await store.getAll()).workouts;
+    const exercise = before.blocks[0].exercises[0];
+    const draft = resultDraft(exercise);
+    draft.entries.unshift({ id: null, round: 1, repeat: 1, value: '39.82' });
+    draft.entries[1].value = '38.70';
+    const after = validateWorkout(withExerciseResults(before, exercise.id, draft, () => 'earlier'));
+    await store.saveWorkout(after, before);
+    const expected = structuredClone(first);
+    const times = expected.blocks[0].exercises[0].results;
+    times[0].timeCs = 3870;
+    times.unshift({ id: 'earlier', round: 1, repeat: 1, timeCs: 3982 });
+    checkReports((await f.open().getAll()).workouts, [expected], 1, 3870);
+    // A removed favorite and a removed time are not opaque metadata.
+    const revised = structuredClone(expected);
+    delete revised.blocks[0].favorite;
+    delete revised.blocks[0].favoriteName;
+    revised.blocks[0].exercises[0].results.shift();
+    await store.saveWorkout(validateWorkout(revised), expected);
+    checkReports((await f.open().getAll()).workouts, [revised], 1, 3870);
+  },
+  async 'ordinary local save and JSON replacement retain extended records before migration'() {
+    const original = extendedWorkout();
+    const f = migrationFixture(backupJSON([original]));
+    const store = f.open();
+    await store.saveWorkout(b);
+    const file = await (await store.getBackup()).blob.text();
+    equal(JSON.parse(file).workouts, [original, b]);
+    await store.replaceAll(parseBackup(file), (await store.getAll()).revision);
+    equal(JSON.parse(f.source()).workouts, [original, b]);
+    equal(f.marker(), null);
+  },
   async 'draft revisions prevent competing writes, stale deletion and resurrection'() {
     const { name } = fixture();
     const first = createDraftStore({ name }), second = createDraftStore({ name });
@@ -259,6 +414,7 @@ export const cases = {
       click('[data-discard]');
       await until(async () => !(await store.list()).length, 'manual removal');
     } finally { frame.remove(); }
+    await checkMigratedEditors(JSON.parse(localStorage.getItem(STORAGE_KEY)).workouts[0]);
   },
   async 'trash preserves the entire workout and excludes it from all active views and JSON'() {
     const original = structuredClone(a);

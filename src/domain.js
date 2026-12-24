@@ -258,6 +258,44 @@ export function normalizeLegacyResultMode(exercise) {
   if (exercise.resultMode !== 'rounds' || exercise.results.length > 1) return exercise;
   return { ...exercise, resultMode: 'best', results: exercise.results.map(result => ({ ...result, round: null, repeat: null })) };
 }
+// The validator rebuilds the known fields. Preserve opaque JSON metadata without
+// letting it replace validated values or bring back a removed favorite.
+function copyExtras(source, target, editing = false) {
+  if (!source) return;
+  for (const key of Object.keys(source)) {
+    if (Object.hasOwn(target, key)) continue;
+    if (editing && (key === 'favorite' || key === 'favoriteName' || key === 'legacy')) continue;
+    Object.defineProperty(target, key, { value: source[key], enumerable: true, writable: true, configurable: true });
+  }
+}
+
+export function validateStoredWorkout(input, today, previous) {
+  const workout = validateWorkout(input, today);
+  function preserve(source, editing) {
+    // On edit, exercises can move between blocks and results can change position.
+    // IDs are unique within a workout. Never copy metadata by slot after an edit.
+    const blocks = editing && new Map(source.blocks.map(b => [b.id, b]));
+    const exercises = editing && new Map(exercisesOf(source).map(e => [e.id, e]));
+    copyExtras(source, workout, editing);
+    if (workout.legacy) copyExtras(source.legacy, workout.legacy);
+    workout.blocks.forEach((block, i) => {
+      const from = editing ? blocks.get(block.id) : source.blocks[i];
+      copyExtras(from, block, editing);
+      block.exercises.forEach((exercise, j) => {
+        const original = editing ? exercises.get(exercise.id) : from.exercises[j];
+        if (!original) return;
+        copyExtras(original, exercise, editing);
+        if (exercise.legacy) copyExtras(original.legacy, exercise.legacy);
+        const times = editing && new Map(original.results.map(r => [r.id, r]));
+        exercise.results.forEach((result, k) => copyExtras(editing ? times.get(result.id) : original.results[k], result));
+      });
+    });
+  }
+  preserve(input, false);
+  if (previous) preserve(previous, true);
+  return workout;
+}
+
 export function parseBackup(value, today = dateKey()) {
   let data;
   try { data = JSON.parse(value); } catch { throw new Error('Не удалось прочитать JSON. Выберите файл резервной копии.'); }
@@ -266,7 +304,7 @@ export function parseBackup(value, today = dateKey()) {
   const ids = new Set();
   return data.workouts.map((item, index) => {
     let workout;
-    try { workout = data.version === 1 ? migrateLegacyWorkout(item, today) : data.version === 2 ? migrateV2Workout(item, today) : validateWorkout(item, today); }
+    try { workout = data.version === 1 ? migrateLegacyWorkout(item, today) : data.version === 2 ? migrateV2Workout(item, today) : validateStoredWorkout(item, today); }
     catch (error) { throw new Error(`Запись ${index + 1}: ${error.message}`); }
     if (ids.has(workout.id)) throw new Error(`В файле повторяется идентификатор записи ${index + 1}.`);
     ids.add(workout.id);
