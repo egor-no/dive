@@ -7,6 +7,7 @@ import { favoriteLibrary } from '../src/favorites.js';
 import { statisticsData } from '../src/statistics.js';
 import { monthlyReport } from '../src/monthly-summary.js';
 import { yearlyReport } from '../src/yearly-summary.js';
+import { autosaveDraft, createDraftStore } from '../src/workout-drafts.js';
 
 const workout = id => validateWorkout({
   id, date: '2020-02-03', createdAt: '2020-02-03T10:00:00Z', title: 'Серия', comment: '',
@@ -72,7 +73,193 @@ async function intercept(method, handler, run, proto = IDBObjectStore.prototype)
   try { await run(); } finally { proto[method] = original; }
 }
 
+async function until(check, label) {
+  for (let i = 0; i < 120; i++) {
+    if (await check()) return;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  throw new Error('Timeout: ' + label);
+}
+
 export const cases = {
+  async 'draft revisions prevent competing writes, stale deletion and resurrection'() {
+    const { name } = fixture();
+    const first = createDraftStore({ name }), second = createDraftStore({ name });
+    const entry = await first.save({ id: 'draft', state: '1:' });
+    const results = await Promise.allSettled([first.save({ ...entry, state: '1:2' }), second.save({ ...entry, state: '1:3' })]);
+    equal(results.filter(r => r.status === 'fulfilled').length, 1);
+    const saved = results.find(r => r.status === 'fulfilled').value;
+    await rejects(first.remove(entry), /другой вкладке/);
+    equal(await second.list(), [saved]);
+    await second.remove(saved);
+    await rejects(first.save(saved), /другой вкладке/);
+    equal(await first.list(), []);
+  },
+  async 'an interrupted draft transaction retains the last complete version'() {
+    const store = createDraftStore(fixture());
+    const entry = await store.save({ id: 'draft', state: '1:' });
+    await intercept('put', (table, original, value) => {
+      const request = original(value);
+      if (table.name === 'drafts') table.transaction.abort();
+      return request;
+    }, () => rejects(store.save({ ...entry, state: '1:2' }), /./));
+    equal(await store.list(), [entry]);
+  },
+  async 'two tabs continuing one draft preserve both versions and cleanup waits for in-flight writes'() {
+    const { name } = fixture();
+    const store = createDraftStore({ name });
+    const original = await store.save({ id: 'draft', state: '1:' });
+    const messages = [];
+    const tabs = ['1:11', '1:12'].map(value => autosaveDraft(createDraftStore({ name }), original,
+      () => value, message => { if (message) messages.push(message); }));
+    try {
+      tabs.forEach(tab => tab.schedule());
+      equal(await Promise.all(tabs.map(tab => tab.flush())), [true, true]);
+      equal((await store.list()).map(item => item.state).sort(), ['1:11', '1:12']);
+      equal(messages.length, 1);
+      tabs[0].schedule();
+      const write = tabs[0].flush();
+      await tabs[0].finish();
+      equal(await write, true);
+      equal((await store.list()).map(item => item.state), ['1:12']);
+      await tabs[1].finish();
+      equal(await store.list(), []);
+    } finally { tabs.forEach(tab => tab.dispose()); }
+  },
+  async 'drafts stay out of both diary adapters and cannot overwrite edited or deleted sources'() {
+    for (const migrated of [false, true]) {
+      const f = migrationFixture(backupJSON([a]));
+      if (migrated) await f.migrate();
+      const store = createDraftStore(f.options);
+      const saved = await store.save({ id: 'draft', source: a, state: { fields: { title: 'Черновик' } } });
+      const diary = f.open();
+      equal((await diary.getAll()).workouts, [a]);
+      equal(JSON.parse(await (await diary.getBackup()).blob.text()).workouts, [a]);
+      const changed = { ...a, title: 'Новая версия' };
+      await f.open().saveWorkout(changed, a);
+      await rejects(diary.saveWorkout({ ...a, title: 'Черновик' }, saved.source), /изменена|вкладке/);
+      equal((await diary.getAll()).workouts, [changed]);
+      await f.open().deleteWorkout(changed);
+      await rejects(diary.saveWorkout(a, saved.source), /удалена|вкладке/);
+      equal((await diary.getAll()).workouts, []);
+      equal(await store.list(), [saved]);
+    }
+  },
+  async 'reload restores unfinished fields and quick results, failed saves retain drafts and successful retries clean up'() {
+    // Only the disposable profile served by indexeddb-store.test.js starts with an empty app namespace.
+    equal(localStorage.getItem(STORAGE_KEY), null);
+    equal(localStorage.getItem(MIGRATION_KEY), null);
+    equal((await indexedDB.databases()).some(db => db.name === 'nyrok.workouts'), false);
+    const frame = document.createElement('iframe');
+    const store = createDraftStore();
+    const find = selector => frame.contentDocument.querySelector(selector);
+    const click = selector => {
+      const button = find(selector);
+      if (!button) throw new Error('Missing ' + selector + ': ' + frame.contentDocument.body.innerText.slice(-250));
+      button.click();
+    };
+    const type = (name, value) => {
+      const input = find('[name="' + name + '"]');
+      input.value = value;
+      for (const event of ['input', 'change']) input.dispatchEvent(new Event(event, { bubbles: true }));
+    };
+    const resume = async () => {
+      const previous = frame.contentDocument;
+      frame.contentWindow.location.reload();
+      await until(() => previous !== frame.contentDocument && find('[data-resume]'), 'reload prompt');
+      click('[data-resume]');
+    };
+    try {
+      frame.src = '/draft-test#diary';
+      document.body.append(frame);
+      await until(() => find('[data-action="add"]'), 'diary');
+      click('[data-action="add"]'); click('#create-empty'); click('#add-block');
+      type('title', 'Серия'); type('block-rounds', '2'); type('exercise-distance', '50');
+      type('exercise-repeats', '2'); type('exercise-technique', 'В ластах');
+      type('exercise-planned', '1:'); type('result-mode', 'each');
+      click('[data-results-round="next"]'); type('result-time', '38.');
+      const id = find('.exercise-editor').dataset.id;
+      equal(await store.list(), []);
+      await intercept('put', (table, original, ...args) => {
+        if (table.name === 'drafts') throw new DOMException('Full', 'QuotaExceededError');
+        return original(...args);
+      }, async () => {
+        Object.defineProperty(frame.contentDocument, 'hidden', { value: true, configurable: true });
+        frame.contentDocument.dispatchEvent(new Event('visibilitychange'));
+        await until(() => find('#draft-error').textContent.includes('Не удалось сохранить'), 'autosave warning');
+        delete frame.contentDocument.hidden;
+      }, frame.contentWindow.IDBObjectStore.prototype);
+      equal(await store.list(), []);
+      equal(find('[name="result-time"]').value, '38.');
+      frame.contentWindow.dispatchEvent(new Event('pagehide'));
+      await until(async () => (await store.list()).length, 'pagehide flush');
+      await until(() => find('#draft-error').hidden, 'retry clears the warning');
+      equal(localStorage.getItem(STORAGE_KEY), null);
+      await resume();
+      equal(find('.exercise-editor').dataset.id, id);
+      equal(find('[name="exercise-technique"]').value, 'В ластах');
+      equal(find('[name="exercise-planned"]').value, '1:');
+      equal(find('[name="result-block-round"]').value, '2');
+      equal(find('[name="result-time"]').value, '38.');
+      type('exercise-planned', ''); type('result-time', '38.71');
+      await intercept('setItem', () => { throw new DOMException('Full', 'QuotaExceededError'); }, async () => {
+        click('#workout-form [type="submit"]');
+        await until(() => find('#form-error') && !find('#form-error').hidden, 'quota error');
+      }, frame.contentWindow.Storage.prototype);
+      equal(localStorage.getItem(STORAGE_KEY), null);
+      await until(async () => (await store.list())[0]?.state.blocks[0].exercises[0].resultState.draft.entries[0].value === '38.71', 'retry state');
+      click('#workout-form [type="submit"]');
+      await until(() => !find('#workout-form'), 'successful retry');
+      equal(await store.list(), []);
+      const original = JSON.parse(localStorage.getItem(STORAGE_KEY)).workouts[0];
+      const result = original.blocks[0].exercises[0].results[0];
+      equal([result.round, result.repeat, result.timeCs], [2, 1, 3871]);
+      find('.exercise-disclosure').open = true;
+      await until(() => find('[data-action="quick-results"]'), 'quick results');
+      click('[data-action="quick-results"]'); click('[data-results-round="next"]');
+      type('result-time', '0:3');
+      await until(async () => (await store.list()).length, 'debounce');
+      await resume();
+      equal(find('#quick-results-form [name="result-time"]').value, '0:3');
+      type('result-time', '37.12');
+      click('#quick-results-form [type="submit"]');
+      await until(() => !find('#quick-results-form'), 'quick save');
+      equal(await store.list(), []);
+      const updated = JSON.parse(localStorage.getItem(STORAGE_KEY)).workouts[0];
+      equal(updated.blocks[0].exercises[0].results, [{ ...result, timeCs: 3712 }]);
+      click('[data-action="detail"]'); click('[data-action="edit"]');
+      type('title', 'Правка'); click('#workout-form [data-action="close-modal"]'); click('#keep-draft');
+      await until(() => !find('#workout-form'), 'keep draft');
+      await createDiaryStore().saveWorkout({ ...updated, title: 'Другая вкладка' }, updated);
+      await resume();
+      equal(find('[name="title"]').value, 'Правка');
+      click('#workout-form [type="submit"]');
+      await until(() => find('#form-error')?.textContent.includes('вкладке'), 'stale edit');
+      equal(JSON.parse(localStorage.getItem(STORAGE_KEY)).workouts[0].title, 'Другая вкладка');
+      equal((await store.list()).length, 1);
+      type('title', 'Отказ'); click('#workout-form [data-action="close-modal"]'); click('#discard-editing');
+      await until(async () => !(await store.list()).length, 'explicit discard');
+      click('[data-action="detail"]'); click('[data-action="edit"]');
+      type('title', 'Сохранено');
+      frame.contentWindow.dispatchEvent(new Event('pagehide'));
+      await until(async () => (await store.list()).length, 'draft before cleanup error');
+      await intercept('delete', (table, original, ...args) => {
+        if (table.name === 'drafts') table.transaction.abort();
+        else return original(...args);
+      }, async () => {
+        click('#workout-form [type="submit"]');
+        await until(() => !find('#workout-form'), 'save despite cleanup error');
+      }, frame.contentWindow.IDBObjectStore.prototype);
+      equal(JSON.parse(localStorage.getItem(STORAGE_KEY)).workouts[0].title, 'Сохранено');
+      equal(find('#toast').textContent.includes('Не удалось удалить черновик'), true);
+      equal((await store.list()).length, 1);
+      click('[data-action="settings"]'); click('[data-action="drafts"]');
+      await until(() => find('[data-discard]'), 'manual draft list');
+      frame.contentWindow.confirm = () => true;
+      click('[data-discard]');
+      await until(async () => !(await store.list()).length, 'manual removal');
+    } finally { frame.remove(); }
+  },
   async 'trash preserves the entire workout and excludes it from all active views and JSON'() {
     const original = structuredClone(a);
     original.comment = 'Техника с доской';
@@ -672,14 +859,14 @@ export const cases = {
     await rejects(f.open().saveWorkout(a), /прочитать/);
     equal(f.source(), original);
   },
-  async 'v3 stores individual workouts by ID, preserves order and returns previous data'() {
+  async 'v4 stores individual workouts by ID, preserves order and returns previous data'() {
     const { name, first, open } = fixture();
     const empty = await first.getAll();
     equal(empty.workouts, []);
     const saved = await first.replaceAll([a, b], empty.revision);
     equal(await open().getAll(), { workouts: [a, b], revision: saved.revision });
     equal(await raw(name, (store, db) => {
-      equal(db.version, 3);
+      equal(db.version, 4);
       equal(store.keyPath, 'id');
       return store.getAll();
     }), [b, a]);
@@ -822,7 +1009,7 @@ export const cases = {
     const { name, first } = fixture();
     const saved = await first.saveWorkout(a);
     await new Promise((resolve, reject) => {
-      const upgrade = indexedDB.open(name, 4);
+      const upgrade = indexedDB.open(name, 5);
       upgrade.onerror = () => reject(upgrade.error);
       upgrade.onsuccess = () => { upgrade.result.close(); resolve(); };
     });
@@ -831,7 +1018,7 @@ export const cases = {
     const write = await rejects(first.replaceAll([b], saved.revision), /./);
     equal(write.name, 'VersionError');
     equal(await raw(name, (store, db) => {
-      equal(db.version, 4);
+      equal(db.version, 5);
       return store.getAll();
     }), [a]);
   },

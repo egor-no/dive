@@ -15,9 +15,14 @@ test('IndexedDB workout store', { skip: !browser && 'Set NYROK_TEST_BROWSER to r
   const modules = new Map();
   for (const file of ['src/storage.js', 'src/domain.js', 'src/indexeddb-store.js', 'src/diary-migration.js', 'src/diary-snapshots.js',
     'src/workout-trash.js', 'src/statistics.js', 'src/favorites.js', 'src/achievements.js',
-    'src/monthly-summary.js', 'src/yearly-summary.js', 'src/report-summary.js', 'tests/indexeddb-store.browser.js']) {
+    'src/monthly-summary.js', 'src/yearly-summary.js', 'src/report-summary.js', 'tests/indexeddb-store.browser.js',
+    'src/app.js', 'src/editor.js', 'src/editor-drag.js', 'src/editor-move.js', 'src/favorites-ui.js',
+    'src/results-editor.js', 'src/workout-drafts.js', 'src/record-notifier.js', 'src/distance-facts.js',
+    'src/monthly-page.js', 'src/monthly-card.js', 'src/yearly-page.js', 'src/yearly-card.js',
+    'src/workout-card.js', 'src/workout-share.js']) {
     modules.set('/' + file, await readFile(new URL('../' + file, import.meta.url)));
   }
+  const app = await readFile(new URL('../index.html', import.meta.url));
   // Hold the page load until the tests finish so --dump-dom exits by itself,
   // including on Windows where Edge may restart in another process.
   const page = `<!doctype html><meta charset="utf-8"><img src="/wait"><script type="module">
@@ -51,6 +56,7 @@ test('IndexedDB workout store', { skip: !browser && 'Set NYROK_TEST_BROWSER to r
   const results = await new Promise((done, fail) => {
     server = createServer(async (req, res) => {
       if (req.url === '/') return res.writeHead(200, { 'Content-Type': 'text/html' }).end(page);
+      if (req.url === '/draft-test') return res.writeHead(200, { 'Content-Type': 'text/html' }).end(app);
       if (req.url === '/wait') { pending = res; return; }
       if (modules.has(req.url)) return res.writeHead(200, { 'Content-Type': 'text/javascript' }).end(modules.get(req.url));
       if (req.url !== '/results' || req.method !== 'POST') return res.writeHead(404).end();

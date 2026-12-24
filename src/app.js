@@ -19,6 +19,7 @@ import {
 import { createDiaryStore } from './diary-migration.js';
 import { SNAPSHOT_LIMIT, SNAPSHOT_BYTES } from './diary-snapshots.js';
 import { TRASH_DAYS } from './workout-trash.js';
+import { createDraftStore, autosaveDraft } from './workout-drafts.js';
 import { editorHTML, mountEditor, newBlock } from './editor.js';
 import { updateLibraryFavorite } from './favorites.js';
 import { openFavoriteLibrary } from './favorites-ui.js';
@@ -61,6 +62,7 @@ const app = document.querySelector('#app');
 const modalRoot = document.querySelector('#modal-root');
 const recordNotifier = createRecordNotifier();
 const store = createDiaryStore();
+const drafts = createDraftStore();
 let today = dateKey();
 let workouts = [];
 let storageError = '';
@@ -104,11 +106,13 @@ function toast(message) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => element.classList.remove('visible'), 4500);
 }
-function notifySaved(message, notices) {
-  if (!notices.length) { toast(message); return; }
-  clearTimeout(toastTimer);
-  document.querySelector('#toast').classList.remove('visible');
-  recordNotifier.show(notices);
+function notifySaved(message, notices, warning) {
+  if (warning || !notices.length) toast(warning ? `${message}. ${warning}` : message);
+  else {
+    clearTimeout(toastTimer);
+    document.querySelector('#toast').classList.remove('visible');
+  }
+  if (notices.length) recordNotifier.show(notices);
 }
 async function persist(change) {
   if (saving) throw new Error('Дождитесь завершения сохранения.');
@@ -134,6 +138,7 @@ async function persist(change) {
     storageRevision = saved.revision;
     storageError = '';
     canRecover = false;
+    if (change.draft) await change.draft.finish();
     return saved.previous;
   } catch (error) {
     // A storage event can arrive after the rejection. Refresh the list, leaving the form intact.
@@ -679,23 +684,70 @@ function showTemplatePicker() {
   renderTemplates('');
   document.querySelector('#template-search').addEventListener('input', event => renderTemplates(event.target.value));
 }
-function showForm(existing = null, initialDate = today, seed = null) {
+function trackDraft(form, editor, initial, capture) {
+  if (demo) return editor;
+  const error = form.querySelector('#draft-error');
+  const session = autosaveDraft(drafts, initial, capture, message => {
+    error.textContent = message;
+    error.hidden = !message;
+    if (message && !form.isConnected) toast(message);
+  });
+  const keep = form.querySelector('#keep-draft');
+  keep.textContent = 'Оставить черновик';
+  keep.hidden = false;
+  form.querySelector('#discard-confirm p').textContent = 'Оставить черновик, чтобы продолжить позже?';
+  form.querySelector('#discard-editing').textContent = 'Удалить черновик';
+  keep.onclick = async () => {
+    if (saving) return;
+    saving = true;
+    form.inert = true;
+    const saved = await session.flush();
+    saving = false;
+    form.inert = false;
+    if (saved) closeModal(true);
+  };
+  return {
+    ...editor, schedule: session.schedule, flush: session.flush,
+    async finish() {
+      try { await session.finish(); }
+      catch { this.warning = 'Не удалось удалить черновик. Проверьте его в разделе «Ваши данные».'; }
+    },
+    dispose() { session.dispose(); editor.dispose(); },
+  };
+}
+
+async function discardEditing() {
+  if (saving) return;
+  const editor = activeEditor;
+  const cleanup = editor?.finish?.();
+  closeModal(true);
+  await cleanup;
+  if (editor?.warning) toast(editor.warning);
+}
+
+function showForm(existing = null, initialDate = today, seed = null, savedDraft = null) {
   const w = structuredClone(existing || {
     id: crypto.randomUUID(), date: initialDate, title: '', status: 'COMPLETED', blocks: [],
     distance: null, durationCs: null, style: '', comment: '', createdAt: new Date().toISOString(), ...seed,
   });
-  openModal(existing ? 'Редактировать тренировку' : 'Новая тренировка', editorHTML(w, { editing: Boolean(existing) }), true);
-  activeEditor = mountEditor(w, {
+  const draft = savedDraft?.state;
+  openModal(existing ? 'Редактировать тренировку' : 'Новая тренировка', editorHTML(w, { editing: Boolean(existing), draft }), true);
+  const editor = mountEditor(w, {
     today: () => today,
     getWorkouts: () => workouts,
     persisted: Boolean(existing),
-    onDiscard: () => closeModal(true),
+    draft, onChange: () => activeEditor?.schedule?.(), onFailure: () => activeEditor?.flush?.(),
+    onDiscard: discardEditing,
     onSave: async candidate => {
-      const previous = await persist({ before: existing, after: candidate });
+      const draftSession = activeEditor;
+      const previous = await persist({ before: existing, after: candidate, draft: draftSession });
       const notices = demo ? [] : savedWorkoutNotices(previous, workouts, candidate.id);
-      closeModal(true); render(); notifySaved('Тренировка сохранена', notices);
+      closeModal(true); render(); notifySaved('Тренировка сохранена', notices, draftSession.warning);
     },
   });
+  activeEditor = trackDraft(document.querySelector('#workout-form'), editor, savedDraft ?? {
+    id: crypto.randomUUID(), source: existing, seed: existing ? null : { ...w, blocks: [] },
+  }, editor.getState);
 }
 function exerciseList(w, records, comparisons = false) {
   const swims = comparisons ? timedResults([w]) : [];
@@ -722,27 +774,30 @@ function exerciseList(w, records, comparisons = false) {
       ${comparisons && (history || e.plannedTimeCs || e.restAfterCs || e.legacy?.durationCs) ? `<details class="exercise-extra"><summary>Подробности</summary>${e.plannedTimeCs ? `<p>План: ${formatCentiseconds(e.plannedTimeCs)}</p>` : ''}${e.restAfterCs ? `<p>Отдых после упражнения: ${formatCentiseconds(e.restAfterCs)} (кроме последнего в круге)</p>` : ''}${e.legacy?.durationCs ? `<p>Старая продолжительность: ${formatCentiseconds(e.legacy.durationCs)}</p>` : ''}${history ? `<ul class="exercise-list">${history}</ul>` : ''}</details>` : ''}</div>`;
   }).join('')}</div>${comparisons && (b.restBetweenCs || b.restAfterCs) ? `<details class="exercise-extra"><summary>Отдых в блоке</summary>${b.rounds > 1 && b.restBetweenCs ? `<p>Между кругами: ${formatCentiseconds(b.restBetweenCs)}</p>` : ''}${b.restAfterCs ? `<p>После блока: ${formatCentiseconds(b.restAfterCs)}</p>` : ''}</details>` : ''}</section>`).join('');
 }
-function showQuickResults(id, exerciseId) {
-  const w = workouts.find(item => item.id === id);
+function showQuickResults(id, exerciseId, savedDraft = null) {
+  const w = savedDraft?.source ?? workouts.find(item => item.id === id);
   const block = w?.blocks.find(b => b.exercises.some(e => e.id === exerciseId));
   const exercise = block?.exercises.find(e => e.id === exerciseId);
   if (!exercise) return toast('Упражнение уже удалено.');
   openModal(`${exercise.distance} м${exercise.repeats > 1 ? ' × ' + exercise.repeats : ''} · ${STYLES[exercise.style]}`, `<p class="modal-subtitle">${esc(block.title)} · ${block.rounds} ${plural(block.rounds, 'проход', 'прохода', 'проходов')}${exercise.technique ? ' · ' + esc(exercise.technique) : ''}</p>
     <form id="quick-results-form" novalidate>${resultsEditorHTML(exercise, block.rounds, true)}<div id="quick-error" class="form-error" role="alert" tabindex="-1" hidden></div>${discardHTML()}<div class="modal-actions"><button type="button" class="button secondary" data-action="close-modal">Отмена</button><button type="submit" class="button primary">Сохранить</button></div></form>`);
   const form = document.querySelector('#quick-results-form');
-  const editor = mountResultsEditor(form.querySelector('.inline-results'), exercise, block.rounds);
-  activeEditor = protectEditor(form, () => JSON.stringify(editor.getDraft()), () => closeModal(true));
+  const editor = mountResultsEditor(form.querySelector('.inline-results'), exercise, block.rounds,
+    () => activeEditor?.schedule?.(), savedDraft?.state);
+  const protection = protectEditor(form, () => JSON.stringify(editor.getDraft()), discardEditing);
+  activeEditor = trackDraft(form, protection, savedDraft ?? { id: crypto.randomUUID(), source: w, exerciseId }, editor.getState);
   form.addEventListener('submit', async event => {
     event.preventDefault();
     try {
       const updated = validateWorkout(withExerciseResults(w, exerciseId, editor.getDraft()), today);
-      const previous = await persist({ before: w, after: updated });
+      const draftSession = activeEditor;
+      const previous = await persist({ before: w, after: updated, draft: draftSession });
       const notices = demo ? [] : savedRecordNotices(previous, workouts, id);
       closeModal(true); render({ revealWorkoutId: w.id });
       const disclosure = app.querySelector(`details.exercise-disclosure[data-id="${w.id}"]`);
       if (disclosure) disclosure.open = true;
-      notifySaved('Результаты сохранены', notices);
-    } catch (reason) { const error = form.querySelector('#quick-error'); error.textContent = reason.message; error.hidden = false; error.focus(); }
+      notifySaved('Результаты сохранены', notices, draftSession.warning);
+    } catch (reason) { activeEditor?.flush?.(); const error = form.querySelector('#quick-error'); error.textContent = reason.message; error.hidden = false; error.focus(); }
   });
 }
 function showDetail(id) {
@@ -799,6 +854,52 @@ function refreshBackupControls() {
     modalRoot.querySelector('#confirm-import').disabled = true;
   }
 }
+async function showDrafts(startup = false) {
+  const previous = modalRoot.querySelector('dialog');
+  let entries;
+  try { entries = await drafts.list(); }
+  catch {
+    if (!startup) toast('Не удалось открыть черновики. Проверьте доступ к хранилищу.');
+    return;
+  }
+  if (demo || activeEditor || previous !== modalRoot.querySelector('dialog') || (startup && (!entries.length || previous))) return;
+  openModal('Черновики', `<p class="modal-subtitle">Продолжите заполнение или удалите ненужные черновики. В дневник они попадут только после сохранения тренировки.</p>
+    <div id="draft-list">${entries.map(({ source, state, exerciseId, updatedAt }, i) => {
+      const title = state.fields?.title || (exerciseId && source.title) || 'Тренировка';
+      const date = state.fields?.date ?? source?.date;
+      const changed = source && JSON.stringify(workouts.find(w => w.id === source.id)) !== JSON.stringify(source);
+      return `<div class="settings-item trash-item"><div><h3>${esc(title)}</h3>
+        <p>${exerciseId ? 'Ввод результатов' : source ? 'Редактирование' : 'Новая тренировка'}${date ? ' · ' + esc(dateLabel(date, { dateStyle: 'medium' })) : ''}<br>
+        Черновик от ${esc(new Date(updatedAt).toLocaleString('ru-RU'))}</p>
+        ${changed ? '<p>Исходная тренировка изменена или удалена. Записать изменения поверх неё нельзя.</p>' : ''}</div>
+        <div class="trash-actions"><button class="button secondary small" data-resume="${i}">Продолжить</button>
+        <button class="button danger-quiet small" data-discard="${i}">Удалить</button></div></div>`;
+    }).join('') || '<p class="records-empty">Нет незавершённых тренировок.</p>'}</div>
+    <p id="draft-list-error" class="form-error" role="alert" hidden></p>
+    <div class="modal-actions"><button class="button secondary" data-action="${startup ? 'close-modal' : 'settings'}">${startup ? 'Позже' : 'Назад'}</button></div>`);
+  const list = modalRoot.querySelector('#draft-list');
+  const error = modalRoot.querySelector('#draft-list-error');
+  list.addEventListener('click', async event => {
+    const button = event.target.closest('[data-resume], [data-discard]');
+    if (!button || list.inert) return;
+    const draft = entries[button.dataset.resume ?? button.dataset.discard];
+    try {
+      if (button.dataset.discard !== undefined) {
+        if (!window.confirm('Удалить черновик без возможности восстановления?')) return;
+        list.inert = true;
+        await drafts.remove(draft);
+        if (!list.isConnected) return;
+        button.closest('.settings-item').remove();
+        if (!list.childElementCount) closeModal(true);
+      } else if (draft.exerciseId) showQuickResults(draft.source.id, draft.exerciseId, draft);
+      else showForm(draft.source, today, draft.seed, draft);
+    } catch (reason) {
+      error.textContent = reason.message || 'Не удалось открыть или удалить черновик.';
+      error.hidden = false;
+    } finally { list.inert = false; }
+  });
+}
+
 function showSettings() {
   openModal('Ваши данные', `<p class="modal-subtitle">Личный дневник остаётся личным.</p>
     <div class="privacy-note">${icon('shield')}<div><strong>На этом устройстве, в этом браузере</strong><p>Без аккаунта и облака. Очистка данных браузера удалит дневник. Время от времени сохраняйте резервную копию.</p></div></div>
@@ -806,7 +907,8 @@ function showSettings() {
     <div class="settings-item"><div><h3>Восстановление из файла</h3><p>JSON до ${MAX_BACKUP_MIB} МиБ. Перед заменой покажем состав копии.</p></div><button class="button secondary small" data-action="choose-import" ${demo ? 'disabled' : ''}>${icon('upload')}Импорт</button><input id="import-file" type="file" accept=".json,application/json" hidden></div>
     <div id="import-error" class="form-error" role="alert" hidden></div>
     ${demo ? '' : `<div class="settings-item"><div><h3>Снимки дневника</h3><p>Сохраняются на этом устройстве перед импортом и восстановлением.</p></div><button class="button secondary small" data-action="snapshots">Открыть</button></div>`}
-    ${demo ? '' : `<div class="settings-item"><div><h3>Корзина</h3><p>Удалённые тренировки хранятся ${TRASH_DAYS} дней.</p></div><button class="button secondary small" data-action="trash">${icon('trash')}Открыть</button></div>`}
+    ${demo ? '' : `<div class="settings-item"><div><h3>Черновики</h3><p>Незавершённые тренировки и результаты на этом устройстве.</p></div><button class="button secondary small" data-action="drafts">${icon('edit')}Открыть</button></div>
+    <div class="settings-item"><div><h3>Корзина</h3><p>Удалённые тренировки хранятся ${TRASH_DAYS} дней.</p></div><button class="button secondary small" data-action="trash">${icon('trash')}Открыть</button></div>`}
     <div class="settings-item"><div><h3>Посмотреть пример</h3><p>Знакомство с заполненным дневником.<br>Ваши записи останутся на месте.</p></div><button class="button secondary small" data-action="${demo ? 'demo-off' : 'demo-on'}">${demo ? 'Выйти' : 'Открыть'}</button></div>
     <div class="settings-footnote"><strong>Как считаем регулярность</strong><p>Если вы плавали хотя бы в два разных дня, мы считаем средний интервал между днями тренировок за всю историю и округляем его вверх до целого дня. Напоминание появляется, когда с последней тренировки прошло столько дней или больше.</p><p>Нырок · версия 1.0 · всё в вашем ритме</p></div>`);
   document.querySelector('#import-file').addEventListener('change', async event => {
@@ -1022,6 +1124,7 @@ document.addEventListener('click', async event => {
     document.querySelector(`[data-action="stats-period"][data-value="${statsPeriod}"]`)?.focus();
   }
   else if (action === 'settings') showSettings();
+  else if (action === 'drafts') await showDrafts();
   else if (action === 'snapshots') await showSnapshots();
   else if (action === 'trash') await showTrash();
   else if (action === 'snapshot-preview' || action === 'snapshot-source') await selectSnapshot(Number(id), action === 'snapshot-source');
@@ -1098,6 +1201,7 @@ async function refreshDiary({ initial = false, backup = false } = {}) {
 }
 store.subscribe(() => refreshDiary());
 await refreshDiary({ initial: true });
+if (!storageError) await showDrafts(true);
 function pruneTrash() {
   if (!storageError && !store.readOnlyMessage) store.pruneTrash().catch(() => {}); // Retry on the next access.
 }

@@ -61,11 +61,11 @@ function blockHTML(b, index) {
     <details class="editor-options"><summary>Настройки блока</summary><div class="form-grid"><div class="technique-field">${field('block-title', 'Название · необязательно', b.title || `Блок ${index + 1}`, 'maxlength="200"')}${presetButtons(BLOCK_TITLE_PRESETS, 'set-block-title', 'Быстрый выбор названия блока')}</div>${timeField('block-after', 'Отдых после блока', b.restAfterCs)}</div><p class="exercise-hint">В конце круга отдых упражнения заменяется паузой между кругами, в конце блока — паузой после блока.</p></details>
     ${tools('block')}</div></details>`;
 }
-export function editorHTML(w, { editing = false } = {}) {
+export function editorHTML(w, { editing = false, draft } = {}) {
   return `<form id="workout-form" novalidate><div class="form-grid">
     ${field('date', 'Дата', w.date, 'type="date" min="1900-01-01"')}${field('title', 'Название тренировки', w.title, 'maxlength="200"')}
     </div>
-    <div id="block-editors">${w.blocks.map(blockHTML).join('')}</div>
+    <div id="block-editors">${(draft?.blocks ?? w.blocks).map(blockHTML).join('')}</div>
     <p id="program-move-status" class="sr-only" role="status"></p>
     <div class="favorite-editor-actions"><button type="button" class="button secondary add-element" id="add-block">+ Добавить блок</button><button type="button" class="text-link add-element" data-edit="library-block">Из библиотеки</button></div>
     <div class="training-totals"><div id="manual-distance-field">${field('distance', 'Дистанция без блоков, м · необязательно', w.distance ?? '', 'type="number" min="1" max="100000" step="1"')}</div><p id="calculated-distance" class="calculated-total"></p></div>
@@ -79,13 +79,14 @@ export function editorHTML(w, { editing = false } = {}) {
     <button type="submit" class="button primary">${editing ? 'Сохранить изменения' : 'Сохранить'}</button>
     </div></form>`;
 }
-export function mountEditor(w, { today, onSave, onDiscard, persisted = false, getWorkouts = () => [] }) {
+export function mountEditor(w, { today, onSave, onDiscard, persisted = false, getWorkouts = () => [], draft, onChange, onFailure }) {
   const form = document.querySelector('#workout-form');
   const list = form.querySelector('#block-editors');
   const resultEditors = new Map();
-  const favoriteDrafts = new Map(w.blocks.flatMap(b => [b, ...b.exercises]).map(item => [item.id, favoriteFields(item)]));
+  const initial = draft?.blocks ?? w.blocks;
+  const favoriteDrafts = new Map(initial.flatMap(b => [b, ...b.exercises]).map(item => [item.id, favoriteFields(item)]));
   let closeFavoriteDialog = null;
-  const legacy = new Map(w.blocks.flatMap(b => b.exercises.filter(e => e.legacy).map(e => [e.id, e.legacy])));
+  const legacy = new Map(initial.flatMap(b => b.exercises.filter(e => e.legacy).map(e => [e.id, e.legacy])));
   const savedBlocks = new Set(persisted ? w.blocks.map(b => b.id) : []);
   const savedExercises = new Set(persisted ? w.blocks.flatMap(b => b.exercises.map(e => e.id)) : []);
   const blocks = () => [...list.children];
@@ -99,7 +100,9 @@ export function mountEditor(w, { today, onSave, onDiscard, persisted = false, ge
     legacy: legacy.get(card.dataset.id),
   }, resultEditors.get(card.dataset.id).getDraft(), savedExercises.has(card.dataset.id));
   const caption = e => `${val(e, 'exercise-distance') || '—'} м${num(e, 'exercise-repeats') > 1 ? ' × ' + val(e, 'exercise-repeats') : ''} · ${STYLES[val(e, 'exercise-style')]}${val(e, 'exercise-technique') ? ' · ' + val(e, 'exercise-technique') : ''}`;
+  let ready = false;
   const update = () => {
+    if (ready) onChange?.();
     let distance = 0;
     for (const [bi, b] of blocks().entries()) {
       const items = exercises(b);
@@ -122,7 +125,7 @@ export function mountEditor(w, { today, onSave, onDiscard, persisted = false, ge
     form.querySelector('#manual-distance-field').hidden = blocks().length > 0;
     form.querySelector('#calculated-distance').textContent = blocks().length ? `Всего: ${distance} м` : '';
   };
-  const mountExercise = (card, exercise, rounds) => resultEditors.set(exercise.id, mountResultsEditor(card.querySelector('.inline-results'), exercise, rounds, update));
+  const mountExercise = (card, exercise, rounds) => resultEditors.set(exercise.id, mountResultsEditor(card.querySelector('.inline-results'), exercise, rounds, update, exercise.resultState));
   const structureError = message => {
     const error = form.querySelector('#form-error');
     error.textContent = message; error.hidden = false; error.focus();
@@ -161,7 +164,42 @@ export function mountEditor(w, { today, onSave, onDiscard, persisted = false, ge
     controller.setRepeats(next); card.dataset.repeats = String(next); update(); return true;
   };
   const reveal = card => { card.open = true; card.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); card.querySelector('input')?.focus({ preventScroll: true }); };
-  blocks().forEach((b, i) => exercises(b).forEach((e, j) => mountExercise(e, w.blocks[i].exercises[j], w.blocks[i].rounds)));
+  // Keep raw input separate from the applied counts used to address result slots.
+  const fields = (card, names) => Object.fromEntries(names.map(name => [name, val(card, name)]));
+  const getState = () => ({
+    fields: fields(form, ['date', 'title', 'distance', 'duration', 'comment']),
+    expanded: [...form.querySelectorAll('details')].map(item => item.open),
+    blocks: blocks().map(b => ({
+      id: b.dataset.id, rounds: Number(b.dataset.rounds), ...favoriteDrafts.get(b.dataset.id),
+      fields: fields(b, ['block-title', 'block-rounds', 'block-between', 'block-after']),
+      exercises: exercises(b).map(e => {
+        const id = e.dataset.id;
+        const resultState = resultEditors.get(id).getState();
+        return {
+          id, repeats: Number(e.dataset.repeats), ...favoriteDrafts.get(id), legacy: legacy.get(id),
+          fields: fields(e, ['exercise-distance', 'exercise-repeats', 'exercise-style', 'exercise-technique',
+            'exercise-description', 'exercise-planned', 'exercise-rest']),
+          resultState, resultMode: resultState.draft.mode,
+        };
+      }),
+    })),
+  });
+  const restoreFields = (card, values) => {
+    for (const input of card.querySelectorAll('input,select,textarea')) {
+      if (Object.hasOwn(values, input.name)) input.value = values[input.name];
+    }
+  };
+  if (draft) restoreFields(form, draft.fields);
+  blocks().forEach((b, i) => {
+    const block = initial[i];
+    if (draft) restoreFields(b, block.fields);
+    exercises(b).forEach((e, j) => {
+      const exercise = block.exercises[j];
+      if (draft) restoreFields(e, exercise.fields);
+      mountExercise(e, exercise, block.rounds);
+    });
+  });
+  if (draft) form.querySelectorAll('details').forEach((item, i) => { item.open = draft.expanded[i]; });
   const dragController = mountEditorDrag(list, destination => {
     try {
       if (blocks().some(b => !syncRounds(b) || exercises(b).some(e => !syncRepeats(e)))) return;
@@ -206,6 +244,7 @@ export function mountEditor(w, { today, onSave, onDiscard, persisted = false, ge
       const current = favoriteDrafts.get(card.dataset.id) || {};
       const setFavorite = name => {
         favoriteDrafts.set(card.dataset.id, favoriteFields(withFavorite(current, name)));
+        onChange?.();
         const selected = name !== null;
         button.textContent = selected ? '★' : '☆';
         button.setAttribute('aria-pressed', String(selected));
@@ -309,8 +348,11 @@ export function mountEditor(w, { today, onSave, onDiscard, persisted = false, ge
     if (event.target.name === 'block-rounds') syncRounds(event.target.closest('.block-editor'));
     if (event.target.name === 'exercise-repeats') syncRepeats(event.target.closest('.exercise-editor'));
   });
-  form.addEventListener('input', update);
+  form.addEventListener('input', event => {
+    if (!event.target.closest('.inline-results')) update();
+  });
   update();
+  ready = true;
   const protection = protectEditor(form, () => JSON.stringify({
     fields: [...form.querySelectorAll('input,select,textarea')].filter(input => !input.closest('.inline-results')).map(input => [input.name, input.value]),
     program: blocks().map(b => [b.dataset.id, exercises(b).map(e => [e.dataset.id, resultEditors.get(e.dataset.id).getDraft()])]),
@@ -333,7 +375,7 @@ export function mountEditor(w, { today, onSave, onDiscard, persisted = false, ge
       const candidate = validateWorkout({ ...w, date: val(form, 'date'), title: val(form, 'title'),
         blocks: program, distance: blocks().length ? w.distance : num(form, 'distance'), durationCs: time(form, 'duration'), comment: val(form, 'comment') }, today());
       await onSave(candidate);
-    } catch (reason) { error.textContent = reason.message; error.hidden = false; error.focus(); }
+    } catch (reason) { onFailure?.(); error.textContent = reason.message; error.hidden = false; error.focus(); }
   });
-  return { ...protection, dispose() { closeFavoriteDialog?.(); dragController.dispose(); protection.dispose(); } };
+  return { ...protection, getState, dispose() { closeFavoriteDialog?.(); dragController.dispose(); protection.dispose(); } };
 }

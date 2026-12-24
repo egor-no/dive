@@ -1,6 +1,6 @@
 // The archive shares the diary database so that both stores can commit together.
 export const DEFAULT_NAME = 'nyrok.workouts';
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 export const SNAPSHOT_LIMIT = 5;
 export const SNAPSHOT_BYTES = 32 * 1024 * 1024;
 
@@ -23,6 +23,7 @@ export function openDatabase(factory, name, probe = false) {
         const trash = request.result.createObjectStore('trash', { keyPath: 'trashId' });
         trash.createIndex('pending', 'pending');
       }
+      if (event.oldVersion < 4) request.result.createObjectStore('drafts', { keyPath: 'id' });
     };
     request.onblocked = () => {
       blocked = true;

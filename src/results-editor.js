@@ -68,10 +68,11 @@ export function withExerciseResults(workout, exerciseId, draft, createId) {
   return { ...workout, blocks };
 }
 export function resultsEditorHTML(exercise, rounds, open = false) {
-  exercise = normalizeLegacyResultMode(exercise);
+  if (!exercise.resultState) exercise = normalizeLegacyResultMode(exercise);
+  const draft = exercise.resultState?.draft ?? resultDraft(exercise);
   const repeats = exercise.repeats ?? 1;
   const single = rounds * repeats === 1;
-  return `<details class="inline-results" data-single="${single}" ${open || single ? 'open' : ''}><summary>Время <span class="result-count">${esc(resultOverview(resultDraft(exercise), rounds, repeats).label)}</span></summary><div class="results-body">
+  return `<details class="inline-results" data-single="${single}" ${open || single ? 'open' : ''}><summary>Время <span class="result-count">${esc(resultOverview(draft, rounds, repeats).label)}</span></summary><div class="results-body">
     <label class="result-mode-label" ${single || exercise.resultMode === 'rounds' ? 'hidden' : ''}>Записать <select name="result-mode">${modeOptions(exercise.resultMode)}</select></label>
     ${exercise.resultMode === 'rounds' ? '<p class="result-hint">Сохранено несколько времён по проходам. Они не объединены и доступны только для просмотра.</p>' : ''}
     <div class="result-round-navigation" ${exercise.resultMode === 'each' && rounds > 1 ? '' : 'hidden'}><button type="button" class="icon-button" data-results-round="prev" aria-label="Предыдущий проход">←</button><label>Проход <input name="result-block-round" type="number" min="1" max="${rounds}" step="1" inputmode="numeric" value="1" aria-label="Номер прохода блока"></label><span>из ${rounds}</span><button type="button" class="icon-button" data-results-round="next" aria-label="Следующий проход">→</button></div>
@@ -79,13 +80,12 @@ export function resultsEditorHTML(exercise, rounds, open = false) {
     <div class="result-grid"></div><div class="result-pages" hidden><button type="button" class="icon-button" data-results-page="prev" aria-label="Предыдущие результаты">←</button><span></span><button type="button" class="icon-button" data-results-page="next" aria-label="Следующие результаты">→</button></div>
     <p class="result-hint">Неизвестное время оставьте пустым. Например: 49.82 или 1:48.37.</p></div></details>`;
 }
-export function mountResultsEditor(root, exercise, initialRounds, onChange = () => {}) {
-  exercise = normalizeLegacyResultMode(exercise);
-  let draft = resultDraft(exercise);
+export function mountResultsEditor(root, exercise, initialRounds, onChange = () => {}, state) {
+  let draft = state?.draft ?? resultDraft(normalizeLegacyResultMode(exercise));
   let rounds = initialRounds;
   let repeats = exercise.repeats ?? 1;
-  let selectedRound = 1;
-  let page = 0;
+  let selectedRound = state?.selectedRound ?? 1;
+  let page = state?.page ?? 0;
   const grid = root.querySelector('.result-grid');
   const select = root.querySelector('[name="result-mode"]');
   const pages = root.querySelector('.result-pages');
@@ -147,6 +147,7 @@ export function mountResultsEditor(root, exercise, initialRounds, onChange = () 
   });
   render();
   return {
+    getState: () => ({ draft: structuredClone(draft), selectedRound, page }),
     getDraft: () => ({ ...draft, entries: draft.entries.filter(r => r.value.trim()).map(r => ({ ...r })) }),
     hasBeyond: (next, nextRepeats = repeats) => hasResultsBeyond(draft, next, nextRepeats),
     setRounds(next) { draft = resizeDraft(draft, next, repeats); rounds = next; render(); },
@@ -156,7 +157,11 @@ export function mountResultsEditor(root, exercise, initialRounds, onChange = () 
   };
 }
 
-export const discardHTML = () => `<div id="discard-confirm" class="discard-confirm" role="alertdialog" aria-label="Несохранённые изменения" tabindex="-1" hidden><p>Закрыть форму и потерять несохранённые изменения?</p><div class="modal-actions"><button type="button" class="button secondary" id="keep-editing">Продолжить редактирование</button><button type="button" class="button danger" id="discard-editing">Закрыть без сохранения</button></div></div>`;
+export const discardHTML = () => `<p id="draft-error" class="form-error" role="alert" hidden></p>
+  <div id="discard-confirm" class="discard-confirm" role="alertdialog" aria-label="Несохранённые изменения" tabindex="-1" hidden><p>Закрыть форму и потерять несохранённые изменения?</p>
+  <div class="modal-actions"><button type="button" class="button secondary" id="keep-editing">Продолжить редактирование</button>
+  <button type="button" class="button secondary" id="keep-draft" hidden></button>
+  <button type="button" class="button danger" id="discard-editing">Закрыть без сохранения</button></div></div>`;
 export function protectEditor(form, snapshot, onDiscard) {
   const baseline = snapshot();
   const isDirty = () => snapshot() !== baseline;
