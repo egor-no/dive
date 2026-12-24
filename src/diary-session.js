@@ -1,0 +1,98 @@
+import { createDemo } from './domain.js';
+import { applyWorkoutChange, backupBlob, DiaryReadError } from './storage.js';
+
+// One session per running app. The adapter remains responsible for atomic writes.
+export function createDiarySession(store, onRefresh) {
+  let workouts = [];
+  let example = null;
+  let storageError = '';
+  let storageRevision;
+  let canRecover = false;
+  let readSequence = 0;
+
+  async function refreshDiary({ initial = false, backup = false } = {}) {
+    const request = ++readSequence;
+    let current;
+    try {
+      current = await (backup ? store.getBackup() : store.getAll());
+    } catch (error) {
+      if (!(error instanceof DiaryReadError)) throw error;
+      current = error;
+    }
+    // A later read or a completed write takes precedence over a delayed response.
+    if (request !== readSequence) return;
+    const failed = current instanceof DiaryReadError;
+    if (!initial && failed === Boolean(storageError) && current.revision === storageRevision) return current.blob;
+    storageRevision = current.revision;
+    canRecover = failed && current.canRecover;
+    if (failed) {
+      storageError = initial
+        ? 'Не удалось прочитать сохранённый дневник. Исходные данные не изменены. Откройте «Данные» для восстановления.'
+        : 'Данные изменились в другой вкладке, но их не удалось прочитать. Откройте «Данные».';
+    } else {
+      workouts = current.workouts;
+      storageError = '';
+    }
+    onRefresh({ initial });
+    return current.blob;
+  }
+
+  async function persist(change) {
+    if (example) {
+      if (change.type === 'import') throw new Error('Выйдите из примера перед импортом.');
+      const previous = example;
+      example = applyWorkoutChange(previous, change);
+      return previous;
+    }
+    if (storageError && change.type !== 'import') throw new Error('Сначала восстановите дневник в разделе «Данные», чтобы не перезаписать исходные записи.');
+    try {
+      let saved;
+      if (change.trashId) saved = await store.restoreWorkout(change.trashId);
+      else if (change.snapshot) saved = await store.restoreSnapshot(change.snapshot.id, change.expectedRevision, change.snapshot.checksum);
+      else if (change.type === 'import') saved = await store.replaceAll(change.workouts, change.expectedRevision);
+      else if (change.after) saved = await store.saveWorkout(change.after, change.before);
+      else saved = await store.deleteWorkout(change.before);
+      ++readSequence;
+      workouts = saved.workouts;
+      storageRevision = saved.revision;
+      storageError = '';
+      canRecover = false;
+      return saved.previous;
+    } catch (error) {
+      // A storage event can arrive after the rejection. Keep the editor's original baseline.
+      await refreshDiary();
+      throw error;
+    }
+  }
+
+  return {
+    get workouts() { return example ?? workouts; },
+    get realWorkouts() { return workouts; },
+    get demo() { return example !== null; },
+    get storageError() { return storageError; },
+    get readOnlyMessage() { return !example && !storageError && store.readOnlyMessage; },
+    get revision() { return storageRevision; },
+    get canRecover() { return canRecover; },
+    start() {
+      store.subscribe(() => refreshDiary());
+      return refreshDiary({ initial: true });
+    },
+    setDemo(enabled, today) {
+      if (!enabled) example = null;
+      else example ??= createDemo(today);
+    },
+    persist,
+    getBackup() {
+      if (storageError) return null;
+      return example ? backupBlob(example) : refreshDiary({ backup: true });
+    },
+    async getRecoveryBackup() {
+      const blob = await store.getRecoveryBackup();
+      if (!blob) canRecover = false;
+      return blob;
+    },
+    pruneTrash() {
+      if (!storageError && !store.readOnlyMessage) store.pruneTrash().catch(() => {}); // Retry on the next access.
+    },
+  };
+}

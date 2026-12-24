@@ -17,6 +17,7 @@ test('IndexedDB workout store', { skip: !browser && 'Set NYROK_TEST_BROWSER to r
     'src/workout-trash.js', 'src/statistics.js', 'src/favorites.js', 'src/achievements.js',
     'src/monthly-summary.js', 'src/yearly-summary.js', 'src/report-summary.js', 'tests/indexeddb-store.browser.js',
     'src/app.js', 'src/editor.js', 'src/editor-drag.js', 'src/editor-move.js', 'src/favorites-ui.js',
+    'src/diary-session.js', 'src/ui.js', 'src/backup-ui.js', 'src/draft-ui.js', 'src/trash-ui.js',
     'src/results-editor.js', 'src/workout-drafts.js', 'src/record-notifier.js', 'src/distance-facts.js',
     'src/monthly-page.js', 'src/monthly-card.js', 'src/yearly-page.js', 'src/yearly-card.js',
     'src/workout-card.js', 'src/workout-share.js']) {

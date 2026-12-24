@@ -63,9 +63,10 @@ test('dashboard and diary keep future entries visible only in the calendar and d
 
   // Exercise the actual HTML renderers with a read-only diary and no browser.
   const app = {};
+  const modalRoot = { querySelector: () => null };
   let onToggle;
   const document = {
-    querySelector: () => app, body: { append() {} },
+    querySelector: selector => selector === '#modal-root' ? modalRoot : app, body: { append() {} },
     addEventListener(type, listener, capture) {
       if (type === 'toggle') {
         assert.equal(capture, true, 'The native toggle event does not bubble');

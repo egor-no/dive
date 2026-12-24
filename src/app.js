@@ -1,7 +1,7 @@
 import {
   STYLES, dateKey, monthKey, validateWorkout, summary, sortedWorkouts, formatTime, formatTotalDistance,
   pace, personalBests, previousResult, dayNumber,
-  recordKey, createDemo, parseBackup, totalDistance, totalDuration,
+  recordKey, totalDistance, totalDuration,
   exercisesOf, blockDistance, formatCentiseconds, timedResults, copyWorkout, templateWorkouts,
 } from './domain.js';
 import { statisticsData, dailyPaceSeries, createRecordPreview } from './statistics.js';
@@ -12,63 +12,21 @@ import { yearSummaryPage, mountYearJourney } from './yearly-page.js';
 import { summaryAnnouncementMonth } from './monthly-summary.js';
 import { canShareWorkout } from './workout-card.js';
 import { workoutShareHTML, mountWorkoutShare } from './workout-share.js';
-import {
-  applyWorkoutChange, DiaryReadError,
-  backupBlob, checkBackupSize, MAX_BACKUP_MIB,
-} from './storage.js';
 import { createDiaryStore } from './diary-migration.js';
-import { SNAPSHOT_LIMIT, SNAPSHOT_BYTES } from './diary-snapshots.js';
-import { TRASH_DAYS } from './workout-trash.js';
-import { createDraftStore, autosaveDraft } from './workout-drafts.js';
+import { createDiarySession } from './diary-session.js';
+import { createBackupUI } from './backup-ui.js';
+import { createDraftUI } from './draft-ui.js';
+import { createTrashUI } from './trash-ui.js';
+import { dateLabel, distanceLabel, esc, icon, monthLabel, number, plural, showError } from './ui.js';
 import { editorHTML, mountEditor, newBlock } from './editor.js';
 import { updateLibraryFavorite } from './favorites.js';
 import { openFavoriteLibrary } from './favorites-ui.js';
 import { resultDraft, resultOverview, resultSlotCount, repetitionSummary, resultsEditorHTML, mountResultsEditor, withExerciseResults, discardHTML, protectEditor, legacyResultsNotice } from './results-editor.js';
 
-const icons = {
-  wave: '<path d="M2 9q5-5 10 0t10 0M2 16q5-5 10 0t10 0"/>',
-  home: '<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/>',
-  book: '<path d="M5 3h14a1 1 0 0 1 1 1v17H6a3 3 0 0 1-3-3V5a2 2 0 0 1 2-2ZM3 17h17M7 3v14M11 7h5M11 11h4"/>',
-  chart: '<path d="M4 3v17h17M8 15l4-5 4 2 5-7"/>',
-  plus: '<path d="M12 5v14M5 12h14"/>',
-  arrow: '<path d="M5 12h14M14 7l5 5-5 5"/>',
-  left: '<path d="m14 6-6 6 6 6"/>',
-  right: '<path d="m10 6 6 6-6 6"/>',
-  calendar: '<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4M17 3v4M3 11h18M8 15h2M14 15h2"/>',
-  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
-  history: '<path d="M3 10a9 9 0 1 1 1 8M3 4v6h6M12 7v5l3 2"/>',
-  drop: '<path d="M12 3C9 7 5 11 5 15a7 7 0 0 0 14 0c0-4-4-8-7-12Z"/><path d="M9 15a3 3 0 0 0 3 3"/>',
-  rhythm: '<path d="M2 12h4l3-6 5 12 3-6h5"/>',
-  trophy: '<path d="M8 3h8v7a4 4 0 0 1-8 0ZM8 5H4v3a4 4 0 0 0 4 4M16 5h4v3a4 4 0 0 1-4 4M12 14v5M8 21h8M10 19h4"/>',
-  shield: '<path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6ZM8 12l3 3 5-6"/>',
-  settings: '<path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3" fill="currentColor" stroke="none"/><circle cx="15" cy="17" r="3" fill="currentColor" stroke="none"/>',
-  close: '<path d="m6 6 12 12M6 18 18 6"/>',
-  edit: '<path d="m15 4 5 5M4 20l5-1L21 7a2 2 0 0 0-5-5L4 14ZM13 20h8"/>',
-  trash: '<path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7"/>',
-  download: '<path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/>',
-  upload: '<path d="M12 16V4m-5 5 5-5 5 5M4 16v5h16v-5"/>',
-  share: '<path d="M12 15V3m-4 4 4-4 4 4M7 10H4v11h16V10h-3"/>',
-  check: '<path d="m5 12 4 4L19 6"/>',
-  search: '<circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/>',
-};
-const icon = (name, extra = '') => `<svg class="icon ${extra}" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name] || icons.wave}</svg>`;
-const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
-const number = value => new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 }).format(value);
-const plural = (n, one, few, many) => n % 10 === 1 && n % 100 !== 11 ? one : n % 10 >= 2 && n % 10 <= 4 && !(n % 100 >= 12 && n % 100 <= 14) ? few : many;
-const dateLabel = (key, options = { day: 'numeric', month: 'long' }) => new Date(`${key}T12:00:00`).toLocaleDateString('ru-RU', options);
-const monthLabel = key => dateLabel(`${key}-01`, { month: 'long', year: 'numeric' }).replace(' г.', '');
-const distanceLabel = value => value === null ? 'Без дистанции' : `${number(value)} м`;
 const app = document.querySelector('#app');
 const modalRoot = document.querySelector('#modal-root');
 const recordNotifier = createRecordNotifier();
-const store = createDiaryStore();
-const drafts = createDraftStore();
 let today = dateKey();
-let workouts = [];
-let storageError = '';
-let storageRevision;
-let canRecover = false;
-let readSequence = 0;
 let saving = false;
 const routes = ['dashboard', 'diary', 'stats', 'achievements', 'month', 'year'];
 function currentRoute() {
@@ -82,9 +40,6 @@ let { target: view, year: reportYear } = currentRoute();
 if (!routes.includes(view)) view = 'dashboard';
 let calendarMonth = today.slice(0, 7);
 let stopYearJourney;
-let demo = false;
-let realWorkouts = [];
-
 const DIARY_PAGE_SIZE = 20;
 let diaryLimit = DIARY_PAGE_SIZE;
 let filterMonth = '';
@@ -114,41 +69,52 @@ function notifySaved(message, notices, warning) {
   }
   if (notices.length) recordNotifier.show(notices);
 }
-async function persist(change) {
+const store = createDiaryStore();
+const diary = createDiarySession(store, ({ initial }) => {
+  render();
+  if (initial) return;
+  backups.refreshBackupControls();
+  // Open dialogs must read the new snapshot only after the asynchronous refresh.
+  window.dispatchEvent(new Event('nyrok:diary-updated'));
+  if (!diary.storageError && !saving) toast('Дневник обновлён в другой вкладке');
+});
+const ui = { modalRoot, openModal, closeModal, toast, render, diary };
+const backups = createBackupUI({ ...ui, store, persist, getToday: () => today, resetFilters });
+const { showTrash, confirmDelete } = createTrashUI({ ...ui, store, persist });
+const { showDrafts, trackDraft, discardEditing } = createDraftUI({
+  ...ui, getEditor: () => activeEditor, isSaving: () => saving, whileSaving,
+  resume(draft) {
+    if (draft.exerciseId) showQuickResults(draft.source.id, draft.exerciseId, draft);
+    else showForm(draft.source, today, draft.seed, draft);
+  },
+});
+
+async function whileSaving(elements, action) {
   if (saving) throw new Error('Дождитесь завершения сохранения.');
-  if (demo) {
-    if (change.type === 'import') throw new Error('Выйдите из примера перед импортом.');
-    const previous = workouts;
-    workouts = applyWorkoutChange(previous, change);
-    return previous;
-  }
-  if (storageError && change.type !== 'import') throw new Error('Сначала восстановите дневник в разделе «Данные», чтобы не перезаписать исходные записи.');
-  const dialogs = document.querySelectorAll('dialog[open]');
   saving = true;
   try {
-    dialogs.forEach(dialog => { dialog.inert = true; });
-    let saved;
-    if (change.trashId) saved = await store.restoreWorkout(change.trashId);
-    else if (change.snapshot) saved = await store.restoreSnapshot(change.snapshot.id, change.expectedRevision, change.snapshot.checksum);
-    else if (change.type === 'import') saved = await store.replaceAll(change.workouts, change.expectedRevision);
-    else if (change.after) saved = await store.saveWorkout(change.after, change.before);
-    else saved = await store.deleteWorkout(change.before);
-    ++readSequence;
-    workouts = saved.workouts;
-    storageRevision = saved.revision;
-    storageError = '';
-    canRecover = false;
-    if (change.draft) await change.draft.finish();
-    return saved.previous;
-  } catch (error) {
-    // A storage event can arrive after the rejection. Refresh the list, leaving the form intact.
-    await refreshDiary();
-    throw error;
+    elements.forEach(element => { element.inert = true; });
+    return await action();
   } finally {
     saving = false;
-    dialogs.forEach(dialog => { dialog.inert = false; });
+    elements.forEach(element => { element.inert = false; });
   }
 }
+
+function persist(change, editor) {
+  if (diary.demo) return diary.persist(change);
+  return whileSaving(document.querySelectorAll('dialog[open]'), async () => {
+    const previous = await diary.persist(change);
+    await editor?.finish();
+    return previous;
+  });
+}
+
+function resetFilters() {
+  filterMonth = ''; filterSearch = '';
+  diaryLimit = DIARY_PAGE_SIZE;
+}
+
 function emptyState(title, text, action = 'add', label = 'Добавить тренировку', symbol = 'wave') {
   return `<div class="empty-state"><span class="empty-symbol">${icon(symbol)}</span><h3>${title}</h3><p>${text}</p>${action ? `<button class="button secondary small" data-action="${action}">${icon(action === 'add' ? 'plus' : 'arrow')}${label}</button>` : ''}</div>`;
 }
@@ -178,11 +144,11 @@ function render({ revealWorkoutId } = {}) {
   const list = view === 'diary' ? diaryResults(revealWorkoutId) : null;
   stopYearJourney?.();
   stopYearJourney = null;
-  const stats = summary(workouts, today);
+  const stats = summary(diary.workouts, today);
   const titles = { dashboard: ['МОЁ ПРОСТРАНСТВО', 'Хороший день для воды'], diary: ['МОЯ ИСТОРИЯ', 'Дневник тренировок'], stats: ['МОЙ ПРОГРЕСС', 'Каждый заплыв имеет значение'], achievements: ['МОЙ ПРОГРЕСС', 'Личные достижения'], month: ['МОЯ ИСТОРИЯ В ЦИФРАХ', 'Месяц в воде'], year: ['МОЯ ИСТОРИЯ В ЦИФРАХ', 'Год в воде'] };
   const isReport = view === 'month' || view === 'year';
   const activeNav = view === 'achievements' || isReport ? 'stats' : view;
-  const readOnlyMessage = !demo && !storageError && store.readOnlyMessage;
+  const readOnlyMessage = diary.readOnlyMessage;
   app.innerHTML = `
     <a class="skip-link" href="#main">К содержимому</a>
     <aside class="sidebar">
@@ -194,13 +160,13 @@ function render({ revealWorkoutId } = {}) {
       <div class="sidebar-bottom"><button class="nav-item" data-action="settings">${icon('settings')}<span>Данные и настройки</span></button><div class="local-label"><span class="status-dot"></span>Хранится на этом устройстве</div></div>
     </aside>
     <main id="main" class="${view === 'dashboard' ? 'journal-page' : view === 'diary' ? 'diary-page' : view === 'achievements' ? 'stats-page achievements-page' : view === 'month' ? 'stats-page monthly-page' : 'stats-page'}" tabindex="-1">
-      ${demo ? `<div class="demo-banner"><span>${isReport ? 'Итоги рассчитаны по вашему дневнику. Демонстрационные записи здесь не используются.' : 'Вы смотрите пример. Эти записи не сохраняются в вашем дневнике.'}</span><button data-action="demo-off">Вернуться к моим данным ${icon('close')}</button></div>` : ''}
-      ${storageError ? `<div class="error-banner" role="alert">${esc(storageError)} <button data-action="settings">Открыть данные</button></div>` : ''}
+      ${diary.demo ? `<div class="demo-banner"><span>${isReport ? 'Итоги рассчитаны по вашему дневнику. Демонстрационные записи здесь не используются.' : 'Вы смотрите пример. Эти записи не сохраняются в вашем дневнике.'}</span><button data-action="demo-off">Вернуться к моим данным ${icon('close')}</button></div>` : ''}
+      ${diary.storageError ? `<div class="error-banner" role="alert">${esc(diary.storageError)} <button data-action="settings">Открыть данные</button></div>` : ''}
       ${readOnlyMessage ? `<div class="error-banner" role="alert">${esc(readOnlyMessage)}</div>` : ''}
-      ${legacyResultsNotice(workouts)}
+      ${legacyResultsNotice(diary.workouts)}
       ${activeNav !== view ? `<a class="text-link achievements-back" href="#stats">${icon('left')}К статистике</a>` : ''}
       ${view === 'dashboard' ? journalHeader() : `<header class="page-header"><div><p class="eyebrow">${titles[view][0]}</p><h1>${titles[view][1]}<span class="title-dot">.</span></h1><p class="header-date">${view === 'diary' ? 'Место для больших дистанций и маленьких побед.' : view === 'achievements' ? 'Ваши лучшие результаты за всю историю, по сегодняшний день.' : view === 'month' ? 'Соберите пройденный путь в одну историю.' : view === 'year' ? 'Ваши дистанции и личные рекорды за календарный год.' : 'Замечайте изменения, наслаждайтесь процессом.'}</p></div>${isReport ? '' : `<button class="button primary" data-action="add">${icon('plus')}<span>Добавить тренировку</span></button>`}</header>`}
-      ${view === 'dashboard' ? dashboard(stats) : view === 'diary' ? diary(list.html) : view === 'achievements' ? achievements() : view === 'month' ? monthSummaryPage(demo ? realWorkouts : workouts, Boolean(storageError)) : view === 'year' ? yearSummaryPage(demo ? realWorkouts : workouts, reportYear, today) : statistics()}
+      ${view === 'dashboard' ? dashboard(stats) : view === 'diary' ? diaryPage(list.html) : view === 'achievements' ? achievements() : view === 'month' ? monthSummaryPage(diary.realWorkouts, Boolean(diary.storageError)) : view === 'year' ? yearSummaryPage(diary.realWorkouts, reportYear, today) : statistics()}
       <footer class="page-footer"><span>НЫРОК <span class="footer-dot">•</span> В своём ритме</span><span>${icon('shield')} Только вы и ваша история</span></footer>
     </main>
     <nav class="mobile-nav" aria-label="Мобильная навигация">${nav.map(([key, symbol, label]) => `<a href="#${key}" class="${activeNav === key ? 'active' : ''}" ${activeNav === key ? `aria-current="${view === key ? 'page' : 'location'}"` : ''}>${icon(symbol)}${label}</a>`).join('')}<button data-action="settings">${icon('settings')}Данные</button></nav>`;
@@ -209,7 +175,7 @@ function render({ revealWorkoutId } = {}) {
   if (isReport) {
     stopYearJourney = mountYearJourney(app);
     const mount = view === 'month' ? mountMonthSummary : mountYearShare;
-    mount(app, { getWorkouts: () => demo ? realWorkouts : workouts, getStorageError: () => storageError, render, openModal, toast });
+    mount(app, { getWorkouts: () => diary.realWorkouts, getStorageError: () => diary.storageError, render, openModal, toast });
   }
 }
 function journalHeader() {
@@ -243,8 +209,8 @@ const yearOrbits = `<svg class="year-orbits" viewBox="0 0 144 76" fill="none" ar
 </svg>`;
 
 function reportAnnouncements() {
-  if (storageError) return '';
-  const entries = demo ? realWorkouts : workouts;
+  if (diary.storageError) return '';
+  const entries = diary.realWorkouts;
   const month = summaryAnnouncementMonth(entries, today);
   const previousYear = Number(today.slice(0, 4)) - 1;
   const showYear = today.slice(5, 7) === '01' && Number(today.slice(8)) <= 14
@@ -271,10 +237,10 @@ function reportAnnouncements() {
 function dashboard(stats) {
   const rhythm = regularityText(stats);
   const distance = formatTotalDistance(stats.monthDistance);
-  const recent = sortedWorkouts(workouts.filter(w => w.date <= today)).slice(0, 3);
+  const recent = sortedWorkouts(diary.workouts.filter(w => w.date <= today)).slice(0, 3);
   const markers = recordMarkers(recent);
-  const todayWorkout = !demo && stats.lastDate === today
-    ? sortedWorkouts(workouts.filter(w => w.date === today && canShareWorkout(w, today)))[0] : null;
+  const todayWorkout = !diary.demo && stats.lastDate === today
+    ? sortedWorkouts(diary.workouts.filter(w => w.date === today && canShareWorkout(w, today)))[0] : null;
   return `${reportAnnouncements()}
     <section class="journal-month" aria-labelledby="month-heading">
       <div class="journal-section-heading"><h2 id="month-heading">Этот месяц <span>/ ${dateLabel(`${today.slice(0, 7)}-01`, { month: 'long' })}</span></h2><a href="#stats" class="text-link">Вся статистика ${icon('arrow')}</a></div>
@@ -295,14 +261,14 @@ function dashboard(stats) {
       ${rhythm ? `<article class="journal-rhythm${rhythm.warm ? ' journal-rhythm--warm' : ''}"><div class="journal-rhythm-copy"><div class="journal-rhythm-heading"><span class="journal-label">Регулярность</span>${icon('wave')}</div><p class="journal-rhythm-tag">${rhythm.tag}</p><h2>${todayWorkout ? `<button type="button" class="journal-rhythm-link" data-action="detail" data-id="${esc(todayWorkout.id)}" aria-label="Открыть последнюю сегодняшнюю тренировку"><span>${rhythm.title}</span>${icon('arrow')}</button>` : rhythm.title}</h2><p class="journal-rhythm-text">${rhythm.text}</p>${todayWorkout ? shareWorkoutButton(todayWorkout.id) : ''}</div><img class="journal-rhythm-art" src="/src/${rhythm.image}" width="1806" height="871" alt="" aria-hidden="true"></article>` : ''}
     </section>
     <section class="journal-recent" aria-labelledby="recent-heading"><div class="journal-section-heading"><h2 id="recent-heading">Последние тренировки</h2><a class="text-link" href="#diary">Весь дневник ${icon('arrow')}</a></div>${recent.length ? `<div class="recent-list">${recent.map(w => workoutRow(w, markers, true)).join('')}</div>` : emptyState('Здесь начинается ваша история', 'Запишите посещение бассейна — даже если не считали метры и минуты.', 'add', 'Записать первый заплыв')}</section>
-    ${!workouts.length && !demo ? `<div class="demo-invite"><span>Хотите посмотреть, как оживает дневник?</span><button class="text-link" data-action="demo-on">Открыть пример ${icon('arrow')}</button></div>` : ''}`;
+    ${!diary.workouts.length && !diary.demo ? `<div class="demo-invite"><span>Хотите посмотреть, как оживает дневник?</span><button class="text-link" data-action="demo-on">Открыть пример ${icon('arrow')}</button></div>` : ''}`;
 }
 function calendar() {
   const first = new Date(`${calendarMonth}-01T12:00:00`);
   const leading = (first.getDay() + 6) % 7;
   const days = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
   const visits = new Map();
-  workouts.filter(w => w.date.startsWith(calendarMonth)).forEach(w => {
+  diary.workouts.filter(w => w.date.startsWith(calendarMonth)).forEach(w => {
     const day = visits.get(w.date) ?? { count: 0, distance: null };
     const meters = totalDistance(w);
     day.count++;
@@ -326,7 +292,7 @@ function recordMarkers(entries) {
   const markers = new Map();
   if (!entries.some(hasTimedResults)) return markers;
   // Filters affect visible rows only. Records always come from the full diary.
-  for (const { id, exerciseId } of personalBests(workouts, today)) {
+  for (const { id, exerciseId } of personalBests(diary.workouts, today)) {
     if (!markers.has(id)) markers.set(id, new Set());
     markers.get(id).add(exerciseId);
   }
@@ -340,7 +306,7 @@ function workoutRow(w, markers, compact = false) {
   const distance = totalDistance(w);
   const title = esc(w.title || (w.style ? STYLES[w.style] : 'Тренировка'));
   const record = records ? `<span class="record-marker" aria-label="Личный рекорд">${icon('trophy')}</span>` : '';
-  const share = !compact && !demo && w.date === dateKey() && canShareWorkout(w) ? shareWorkoutButton(w.id) : '';
+  const share = !compact && !diary.demo && w.date === dateKey() && canShareWorkout(w) ? shareWorkoutButton(w.id) : '';
   const rowTag = compact ? 'button' : 'div';
   const row = `<${rowTag} class="workout-row ${compact ? 'compact' : ''}" data-action="detail" data-id="${esc(w.id)}">
     ${compact ? `<span class="workout-symbol ${isTimed ? 'timed' : ''}">${icon(isTimed ? 'clock' : 'wave')}</span>` : `<time class="entry-date" datetime="${esc(w.date)}" aria-label="${dateLabel(w.date, { day: 'numeric', month: 'long', year: 'numeric' })}"><span class="entry-day">${w.date.slice(8)}</span><span class="entry-date-caption"><span>${dateLabel(w.date, { month: 'short' }).replace('.', '')}</span><span>${dateLabel(w.date, { weekday: 'short' })}</span></span></time>`}
@@ -350,8 +316,8 @@ function workoutRow(w, markers, compact = false) {
   const recordIds = records ? ` data-records="${esc([...records].join(' '))}"` : '';
   return `<div class="diary-entry"><div class="diary-entry-header">${row}</div>${exerciseCount ? `<details class="exercise-disclosure" data-id="${esc(w.id)}"${recordIds}><summary>Задания (${exerciseCount})</summary></details>` : ''}</div>`;
 }
-function diary(results) {
-  const months = [...new Set(workouts.map(w => w.date.slice(0, 7)))].sort().reverse();
+function diaryPage(results) {
+  const months = [...new Set(diary.workouts.map(w => w.date.slice(0, 7)))].sort().reverse();
   return `<div class="diary-toolbar"><div class="diary-inputs"><label class="search-box">${icon('search')}<input id="diary-search" type="search" placeholder="Найти в дневнике" aria-label="Поиск по комментариям, стилю и дистанции" maxlength="200" value="${esc(filterSearch)}"></label><select id="diary-month" aria-label="Месяц тренировок"><option value="">Все месяцы</option>${months.map(key => `<option value="${key}" ${filterMonth === key ? 'selected' : ''}>${monthLabel(key)}</option>`).join('')}</select></div><button type="button" class="button secondary small diary-library-button" data-action="library">${icon('book')}Библиотека</button></div>
     <div id="diary-results">${results}</div>`;
 }
@@ -371,7 +337,7 @@ function updateDiaryResults(delay = 0) {
 
 function diaryResults(revealWorkoutId) {
   const query = filterSearch.toLocaleLowerCase('ru');
-  const items = sortedWorkouts(workouts.filter(w =>
+  const items = sortedWorkouts(diary.workouts.filter(w =>
     (!filterMonth || w.date.startsWith(filterMonth)) &&
     (!query || `${w.title} ${w.comment} ${STYLES[w.style] || ''} ${totalDistance(w) || ''} ${exercisesOf(w).map(e => `${e.description} ${e.technique} ${STYLES[e.style]} ${e.distance}`).join(' ')}`.toLocaleLowerCase('ru').includes(query))));
   const markers = recordMarkers(items);
@@ -401,7 +367,7 @@ function diaryResults(revealWorkoutId) {
 
   let shown = Math.min(items.length, diaryLimit);
   const html = `<div class="diary-count">${items.length} ${plural(items.length, 'запись', 'записи', 'записей')} <span>Всё начинается с одного заплыва</span></div>
-    ${items.length ? batch(0, shown) : `<section class="panel">${emptyState(workouts.length ? 'Таких записей пока нет' : 'Ваша история начинается здесь', workouts.length ? 'Попробуйте другой месяц или поисковый запрос.' : 'Добавляйте тренировки с результатами или просто отмечайте дни, проведённые в бассейне.', workouts.length ? 'reset-filters' : 'add', workouts.length ? 'Сбросить фильтры' : 'Добавить тренировку', 'book')}</section>`}
+    ${items.length ? batch(0, shown) : `<section class="panel">${emptyState(diary.workouts.length ? 'Таких записей пока нет' : 'Ваша история начинается здесь', diary.workouts.length ? 'Попробуйте другой месяц или поисковый запрос.' : 'Добавляйте тренировки с результатами или просто отмечайте дни, проведённые в бассейне.', diary.workouts.length ? 'reset-filters' : 'add', diary.workouts.length ? 'Сбросить фильтры' : 'Добавить тренировку', 'book')}</section>`}
     ${shown < items.length ? '<button type="button" class="button secondary diary-more" id="diary-more">Показать ещё</button>' : ''}`;
   function mount() {
     if (shown === items.length) return;
@@ -427,9 +393,9 @@ function barChart(series, metric, label, unit, daily = false) {
   return `<div class="bar-chart" role="img" aria-label="${label}: ${series.map(item => `${item.key}${item.end ? ' — ' + item.end : ''} — ${item.future ? 'будущий период, нет данных' : `${item[metric]} ${unit}`}`).join('; ')}"><div class="chart-gridlines"><span>${number(max)}</span><span>${number(max / 2)}</span><span>0</span></div><div class="bars">${series.map(item => `<div class="bar-column${item.future ? ' future' : ''}"><span class="bar-number">${item.future ? '—' : number(item[metric])}</span><div class="bar-track"><div class="bar ${current(item) ? 'current' : ''}" style="height:${item[metric] ? Math.max(2, item[metric] / max * 100) : 0}%"></div></div><span class="bar-label">${axisLabel(item)}</span></div>`).join('')}</div></div>`;
 }
 function statistics() {
-  const { selected, stats, chartSeries, records, favorites } = statisticsData(workouts, statsPeriod, today);
+  const { selected, stats, chartSeries, records, favorites } = statisticsData(diary.workouts, statsPeriod, today);
   const distance = formatTotalDistance(stats.distance);
-  recordPreview ??= createRecordPreview(personalBests(workouts, today));
+  recordPreview ??= createRecordPreview(personalBests(diary.workouts, today));
   const previewRecords = recordPreview(records);
   if (!records.some(w => recordKey(w) === selectedPace)) selectedPace = records[0] ? recordKey(records[0]) : '';
   const daily = statsPeriod === 'week';
@@ -499,7 +465,7 @@ function achievementGroup(group, idPrefix = 'achievement-distance') {
   return `<section class="achievement-group" aria-labelledby="${headingId}"><h3 id="${headingId}" class="achievement-distance">${number(group.distance)} <span>м</span></h3><ul class="achievement-list">${group.disciplines.map(({ style, record }) => achievementRow(group.distance, style, record)).join('')}</ul></section>`;
 }
 function achievements() {
-  const { standard, other } = achievementsData(workouts, today);
+  const { standard, other } = achievementsData(diary.workouts, today);
   const otherGroups = new Map();
   for (const record of other) {
     if (!otherGroups.has(record.distance)) otherGroups.set(record.distance, { distance: record.distance, disciplines: [] });
@@ -514,7 +480,7 @@ function achievements() {
     ${other.length ? [...otherGroups.values()].map(group => achievementGroup(group, 'other-achievement-distance')).join('') : '<p class="records-empty">Здесь появятся ваши рекорды на других дистанциях и в отдельных техниках.</p>'}</section>`;
 }
 function showAchievementHistory(key) {
-  const history = achievementHistory(workouts, key, today);
+  const history = achievementHistory(diary.workouts, key, today);
   if (!history.first) return toast('Для этой дисциплины пока нет результатов.');
   const { first, best, improvementCs, events, daily } = history;
   const label = `${best.distance} м · ${STYLES[best.style]}${best.technique ? ' · ' + best.technique : ''}`;
@@ -648,8 +614,8 @@ function shareWorkoutButton(id, fromDetail = false) {
 }
 
 function showWorkoutShare(id, fromDetail = false) {
-  if (storageError || demo) return toast('Карточка доступна для сохранённых тренировок вашего дневника.');
-  if (!canShareWorkout(workouts.find(item => item.id === id))) return toast('Тренировка недоступна.');
+  if (diary.storageError || diary.demo) return toast('Карточка доступна для сохранённых тренировок вашего дневника.');
+  if (!canShareWorkout(diary.workouts.find(item => item.id === id))) return toast('Тренировка недоступна.');
   const returnDialog = fromDetail ? modalRoot.querySelector('dialog') : null;
   const state = { returnDialog, returnScroll: returnDialog?.scrollTop ?? 0, returnFocus: document.activeElement,
     originFocus: returnDialog ? lastFocus : document.activeElement, scrollX: window.scrollX, scrollY: window.scrollY };
@@ -657,7 +623,7 @@ function showWorkoutShare(id, fromDetail = false) {
   if (returnDialog) { returnDialog.close(); returnDialog.remove(); }
   openModal('Поделиться тренировкой', workoutShareHTML(), true);
   const dispose = mountWorkoutShare(modalRoot.querySelector('dialog'), {
-    id, getWorkouts: () => workouts, getStorageError: () => storageError,
+    id, getWorkouts: () => diary.workouts, getStorageError: () => diary.storageError,
   });
   activeShare = { ...state, dispose };
 }
@@ -678,51 +644,24 @@ function showTemplatePicker() {
     <label class="search-box template-search">${icon('search')}<input id="template-search" type="search" placeholder="Найти по названию" aria-label="Поиск тренировки по названию" maxlength="200"></label>
     <div id="template-results" class="template-results"></div>`);
   const renderTemplates = query => {
-    const items = templateWorkouts(workouts, query);
-    document.querySelector('#template-results').innerHTML = items.length ? items.map(w => `<button class="template-row" data-action="copy-template" data-id="${esc(w.id)}"><span><strong>${esc(w.title || 'Без названия')}</strong><small>${dateLabel(w.date, { day: 'numeric', month: 'long', year: 'numeric' })}</small></span><span><strong>${distanceLabel(totalDistance(w))}</strong><small>${exercisesOf(w).length} ${plural(exercisesOf(w).length, 'задание', 'задания', 'заданий')}</small></span>${icon('right')}</button>`).join('') : `<p class="records-empty">${workouts.length ? 'Тренировки с таким названием не найдены.' : 'Сохранённых тренировок пока нет. Начните с новой тренировки.'}</p>`;
+    const items = templateWorkouts(diary.workouts, query);
+    document.querySelector('#template-results').innerHTML = items.length ? items.map(w => `<button class="template-row" data-action="copy-template" data-id="${esc(w.id)}"><span><strong>${esc(w.title || 'Без названия')}</strong><small>${dateLabel(w.date, { day: 'numeric', month: 'long', year: 'numeric' })}</small></span><span><strong>${distanceLabel(totalDistance(w))}</strong><small>${exercisesOf(w).length} ${plural(exercisesOf(w).length, 'задание', 'задания', 'заданий')}</small></span>${icon('right')}</button>`).join('') : `<p class="records-empty">${diary.workouts.length ? 'Тренировки с таким названием не найдены.' : 'Сохранённых тренировок пока нет. Начните с новой тренировки.'}</p>`;
   };
   renderTemplates('');
   document.querySelector('#template-search').addEventListener('input', event => renderTemplates(event.target.value));
 }
-function trackDraft(form, editor, initial, capture) {
-  if (demo) return editor;
-  const error = form.querySelector('#draft-error');
-  const session = autosaveDraft(drafts, initial, capture, message => {
-    error.textContent = message;
-    error.hidden = !message;
-    if (message && !form.isConnected) toast(message);
-  });
-  const keep = form.querySelector('#keep-draft');
-  keep.textContent = 'Оставить черновик';
-  keep.hidden = false;
-  form.querySelector('#discard-confirm p').textContent = 'Оставить черновик, чтобы продолжить позже?';
-  form.querySelector('#discard-editing').textContent = 'Удалить черновик';
-  keep.onclick = async () => {
-    if (saving) return;
-    saving = true;
-    form.inert = true;
-    const saved = await session.flush();
-    saving = false;
-    form.inert = false;
-    if (saved) closeModal(true);
-  };
-  return {
-    ...editor, schedule: session.schedule, flush: session.flush,
-    async finish() {
-      try { await session.finish(); }
-      catch { this.warning = 'Не удалось удалить черновик. Проверьте его в разделе «Ваши данные».'; }
-    },
-    dispose() { session.dispose(); editor.dispose(); },
-  };
-}
-
-async function discardEditing() {
-  if (saving) return;
+async function saveEditor(before, after, quick = false) {
   const editor = activeEditor;
-  const cleanup = editor?.finish?.();
+  const previous = await persist({ before, after }, editor);
+  const getNotices = quick ? savedRecordNotices : savedWorkoutNotices;
+  const notices = diary.demo ? [] : getNotices(previous, diary.workouts, after.id);
   closeModal(true);
-  await cleanup;
-  if (editor?.warning) toast(editor.warning);
+  render(quick ? { revealWorkoutId: after.id } : {});
+  if (quick) {
+    const disclosure = app.querySelector(`details.exercise-disclosure[data-id="${after.id}"]`);
+    if (disclosure) disclosure.open = true;
+  }
+  notifySaved(quick ? 'Результаты сохранены' : 'Тренировка сохранена', notices, editor.warning);
 }
 
 function showForm(existing = null, initialDate = today, seed = null, savedDraft = null) {
@@ -734,16 +673,11 @@ function showForm(existing = null, initialDate = today, seed = null, savedDraft 
   openModal(existing ? 'Редактировать тренировку' : 'Новая тренировка', editorHTML(w, { editing: Boolean(existing), draft }), true);
   const editor = mountEditor(w, {
     today: () => today,
-    getWorkouts: () => workouts,
+    getWorkouts: () => diary.workouts,
     persisted: Boolean(existing),
     draft, onChange: () => activeEditor?.schedule?.(), onFailure: () => activeEditor?.flush?.(),
     onDiscard: discardEditing,
-    onSave: async candidate => {
-      const draftSession = activeEditor;
-      const previous = await persist({ before: existing, after: candidate, draft: draftSession });
-      const notices = demo ? [] : savedWorkoutNotices(previous, workouts, candidate.id);
-      closeModal(true); render(); notifySaved('Тренировка сохранена', notices, draftSession.warning);
-    },
+    onSave: candidate => saveEditor(existing, candidate),
   });
   activeEditor = trackDraft(document.querySelector('#workout-form'), editor, savedDraft ?? {
     id: crypto.randomUUID(), source: existing, seed: existing ? null : { ...w, blocks: [] },
@@ -760,7 +694,7 @@ function exerciseList(w, records, comparisons = false) {
     const countLabel = slots === 1 ? '' : `${overview.count} из ${slots} ${e.resultMode === 'rounds' && e.repeats > 1 ? 'лучших по проходам' : 'результатов'}`;
     const history = comparisons ? e.results.map(r => {
       const swim = swims.find(s => s.resultId === r.id);
-      const previous = swim ? previousResult(workouts, swim, today) : null;
+      const previous = swim ? previousResult(diary.workouts, swim, today) : null;
       const delta = previous ? r.timeCs - previous.timeCs : null;
       return `<li>${r.round === null ? '' : `Проход ${r.round} · `}${r.repeat == null ? '' : `Повтор ${r.repeat} · `}${formatCentiseconds(r.timeCs)}${previous ? `<p>${delta < 0 ? 'Быстрее' : delta > 0 ? 'Дольше' : 'Без изменения'}${delta ? ' на ' + formatCentiseconds(Math.abs(delta)) : ''}. Предыдущий: ${formatCentiseconds(previous.timeCs)}.</p>` : ''}</li>`;
     }).join('') : '';
@@ -775,7 +709,7 @@ function exerciseList(w, records, comparisons = false) {
   }).join('')}</div>${comparisons && (b.restBetweenCs || b.restAfterCs) ? `<details class="exercise-extra"><summary>Отдых в блоке</summary>${b.rounds > 1 && b.restBetweenCs ? `<p>Между кругами: ${formatCentiseconds(b.restBetweenCs)}</p>` : ''}${b.restAfterCs ? `<p>После блока: ${formatCentiseconds(b.restAfterCs)}</p>` : ''}</details>` : ''}</section>`).join('');
 }
 function showQuickResults(id, exerciseId, savedDraft = null) {
-  const w = savedDraft?.source ?? workouts.find(item => item.id === id);
+  const w = savedDraft?.source ?? diary.workouts.find(item => item.id === id);
   const block = w?.blocks.find(b => b.exercises.some(e => e.id === exerciseId));
   const exercise = block?.exercises.find(e => e.id === exerciseId);
   if (!exercise) return toast('Упражнение уже удалено.');
@@ -790,18 +724,17 @@ function showQuickResults(id, exerciseId, savedDraft = null) {
     event.preventDefault();
     try {
       const updated = validateWorkout(withExerciseResults(w, exerciseId, editor.getDraft()), today);
-      const draftSession = activeEditor;
-      const previous = await persist({ before: w, after: updated, draft: draftSession });
-      const notices = demo ? [] : savedRecordNotices(previous, workouts, id);
-      closeModal(true); render({ revealWorkoutId: w.id });
-      const disclosure = app.querySelector(`details.exercise-disclosure[data-id="${w.id}"]`);
-      if (disclosure) disclosure.open = true;
-      notifySaved('Результаты сохранены', notices, draftSession.warning);
-    } catch (reason) { activeEditor?.flush?.(); const error = form.querySelector('#quick-error'); error.textContent = reason.message; error.hidden = false; error.focus(); }
+      await saveEditor(w, updated, true);
+    } catch (reason) {
+      activeEditor?.flush?.();
+      const error = form.querySelector('#quick-error');
+      showError(error, reason);
+      error.focus();
+    }
   });
 }
 function showDetail(id) {
-  const w = workouts.find(item => item.id === id);
+  const w = diary.workouts.find(item => item.id === id);
   if (!w) return toast('Запись уже удалена.');
   const duration = totalDuration(w);
   openModal(esc(w.title || 'Тренировка'), `
@@ -812,252 +745,14 @@ function showDetail(id) {
     <button class="text-link" data-action="copy-template" data-id="${esc(w.id)}">${icon('plus')}Создать на основе этой тренировки</button>
     <div class="modal-actions between"><button class="button danger-quiet" data-action="delete" data-id="${esc(w.id)}">${icon('trash')}Удалить</button><button class="button secondary" data-action="edit" data-id="${esc(w.id)}">${icon('edit')}Редактировать</button></div>`);
   modalRoot.querySelector('[data-action="delete"]').addEventListener('click', () => confirmDelete(w));
-  if (!demo && canShareWorkout(w)) modalRoot.querySelector('.modal-heading [data-action="close-modal"]')
+  if (!diary.demo && canShareWorkout(w)) modalRoot.querySelector('.modal-heading [data-action="close-modal"]')
     .insertAdjacentHTML('beforebegin', shareWorkoutButton(w.id, true));
 }
 
 function showDay(date) {
-  const entries = sortedWorkouts(workouts.filter(w => w.date === date));
+  const entries = sortedWorkouts(diary.workouts.filter(w => w.date === date));
   const markers = recordMarkers(entries);
   openModal(dateLabel(date, { day: 'numeric', month: 'long', year: 'numeric' }), `<p class="modal-subtitle">${entries.length ? `${entries.length} ${plural(entries.length, 'тренировка', 'тренировки', 'тренировок')} в этот день` : 'В этот день записей нет'}</p>${entries.map(w => workoutRow(w, markers, true)).join('')}${!entries.length ? `<div class="day-empty">${icon('wave')}<p>${date > today ? 'В этот день пока нет тренировок.' : 'Возможно, здесь будет ещё один хороший день в воде.'}</p></div>` : ''}<div class="modal-actions"><button class="button primary" data-action="add-date" data-date="${date}">${icon('plus')}Добавить тренировку</button></div>`);
-}
-function confirmDelete(w) {
-  const id = w.id;
-  openModal('Удалить тренировку?', `<p class="modal-subtitle">${dateLabel(w.date)} · ${distanceLabel(totalDistance(w))}. Эта запись исчезнет из дневника и статистики.${demo ? '' : ` В течение ${TRASH_DAYS} дней её можно восстановить из корзины в разделе «Ваши данные».`}</p><div id="delete-error" class="form-error" role="alert" hidden></div><div class="modal-actions"><button class="button secondary" data-action="detail" data-id="${esc(id)}">Оставить</button><button class="button danger" id="confirm-delete">${icon('trash')}Удалить запись</button></div>`);
-  document.querySelector('#confirm-delete').addEventListener('click', async () => {
-    try { await persist({ before: w }); closeModal(); render(); toast('Тренировка удалена'); }
-    catch (error) { const element = document.querySelector('#delete-error'); element.hidden = false; element.textContent = error.message; }
-  });
-}
-function backupControls(importing) {
-  if (storageError) {
-    return `<p class="import-warning" role="alert">Не удалось прочитать существующий дневник. Обычный экспорт недоступен.
-      ${importing ? 'При подтверждении импорта исходные данные будут заменены.' : ''}
-      ${canRecover ? 'Перед заменой скачайте исходные данные для восстановления.' : 'Исходные данные недоступны для скачивания.'}</p>
-      ${canRecover ? `<button class="text-link" data-action="export-raw">${icon('download')}Скачать исходник</button>` : ''}`;
-  }
-  if (importing) return `<button class="text-link" data-action="export">${icon('download')}Скачать текущий дневник перед заменой</button>`;
-  const count = `${workouts.length} ${plural(workouts.length, 'запись', 'записи', 'записей')}`;
-  return `<div class="settings-item"><div><h3>Экспорт дневника</h3><p>${count} · JSON${demo ? ' · пример' : ''}</p></div><button class="button secondary small" data-action="export">${icon('download')}Скачать</button></div>`;
-}
-function refreshBackupControls() {
-  const controls = modalRoot.querySelector('[data-backup-controls]');
-  if (!controls) return;
-  const importing = controls.dataset.backupControls === 'import';
-  controls.innerHTML = backupControls(importing);
-  if (!importing) return;
-  modalRoot.querySelector('#import-current').innerHTML = importSummary(storageError ? null : workouts);
-  const warning = modalRoot.querySelector('#empty-import-warning');
-  if (warning && (storageError || workouts.length)) {
-    warning.hidden = false;
-    modalRoot.querySelector('#confirm-empty-import').checked = false;
-    modalRoot.querySelector('#confirm-import').disabled = true;
-  }
-}
-async function showDrafts(startup = false) {
-  const previous = modalRoot.querySelector('dialog');
-  let entries;
-  try { entries = await drafts.list(); }
-  catch {
-    if (!startup) toast('Не удалось открыть черновики. Проверьте доступ к хранилищу.');
-    return;
-  }
-  if (demo || activeEditor || previous !== modalRoot.querySelector('dialog') || (startup && (!entries.length || previous))) return;
-  openModal('Черновики', `<p class="modal-subtitle">Продолжите заполнение или удалите ненужные черновики. В дневник они попадут только после сохранения тренировки.</p>
-    <div id="draft-list">${entries.map(({ source, state, exerciseId, updatedAt }, i) => {
-      const title = state.fields?.title || (exerciseId && source.title) || 'Тренировка';
-      const date = state.fields?.date ?? source?.date;
-      const changed = source && JSON.stringify(workouts.find(w => w.id === source.id)) !== JSON.stringify(source);
-      return `<div class="settings-item trash-item"><div><h3>${esc(title)}</h3>
-        <p>${exerciseId ? 'Ввод результатов' : source ? 'Редактирование' : 'Новая тренировка'}${date ? ' · ' + esc(dateLabel(date, { dateStyle: 'medium' })) : ''}<br>
-        Черновик от ${esc(new Date(updatedAt).toLocaleString('ru-RU'))}</p>
-        ${changed ? '<p>Исходная тренировка изменена или удалена. Записать изменения поверх неё нельзя.</p>' : ''}</div>
-        <div class="trash-actions"><button class="button secondary small" data-resume="${i}">Продолжить</button>
-        <button class="button danger-quiet small" data-discard="${i}">Удалить</button></div></div>`;
-    }).join('') || '<p class="records-empty">Нет незавершённых тренировок.</p>'}</div>
-    <p id="draft-list-error" class="form-error" role="alert" hidden></p>
-    <div class="modal-actions"><button class="button secondary" data-action="${startup ? 'close-modal' : 'settings'}">${startup ? 'Позже' : 'Назад'}</button></div>`);
-  const list = modalRoot.querySelector('#draft-list');
-  const error = modalRoot.querySelector('#draft-list-error');
-  list.addEventListener('click', async event => {
-    const button = event.target.closest('[data-resume], [data-discard]');
-    if (!button || list.inert) return;
-    const draft = entries[button.dataset.resume ?? button.dataset.discard];
-    try {
-      if (button.dataset.discard !== undefined) {
-        if (!window.confirm('Удалить черновик без возможности восстановления?')) return;
-        list.inert = true;
-        await drafts.remove(draft);
-        if (!list.isConnected) return;
-        button.closest('.settings-item').remove();
-        if (!list.childElementCount) closeModal(true);
-      } else if (draft.exerciseId) showQuickResults(draft.source.id, draft.exerciseId, draft);
-      else showForm(draft.source, today, draft.seed, draft);
-    } catch (reason) {
-      error.textContent = reason.message || 'Не удалось открыть или удалить черновик.';
-      error.hidden = false;
-    } finally { list.inert = false; }
-  });
-}
-
-function showSettings() {
-  openModal('Ваши данные', `<p class="modal-subtitle">Личный дневник остаётся личным.</p>
-    <div class="privacy-note">${icon('shield')}<div><strong>На этом устройстве, в этом браузере</strong><p>Без аккаунта и облака. Очистка данных браузера удалит дневник. Время от времени сохраняйте резервную копию.</p></div></div>
-    <div data-backup-controls="settings">${backupControls(false)}</div>
-    <div class="settings-item"><div><h3>Восстановление из файла</h3><p>JSON до ${MAX_BACKUP_MIB} МиБ. Перед заменой покажем состав копии.</p></div><button class="button secondary small" data-action="choose-import" ${demo ? 'disabled' : ''}>${icon('upload')}Импорт</button><input id="import-file" type="file" accept=".json,application/json" hidden></div>
-    <div id="import-error" class="form-error" role="alert" hidden></div>
-    ${demo ? '' : `<div class="settings-item"><div><h3>Снимки дневника</h3><p>Сохраняются на этом устройстве перед импортом и восстановлением.</p></div><button class="button secondary small" data-action="snapshots">Открыть</button></div>`}
-    ${demo ? '' : `<div class="settings-item"><div><h3>Черновики</h3><p>Незавершённые тренировки и результаты на этом устройстве.</p></div><button class="button secondary small" data-action="drafts">${icon('edit')}Открыть</button></div>
-    <div class="settings-item"><div><h3>Корзина</h3><p>Удалённые тренировки хранятся ${TRASH_DAYS} дней.</p></div><button class="button secondary small" data-action="trash">${icon('trash')}Открыть</button></div>`}
-    <div class="settings-item"><div><h3>Посмотреть пример</h3><p>Знакомство с заполненным дневником.<br>Ваши записи останутся на месте.</p></div><button class="button secondary small" data-action="${demo ? 'demo-off' : 'demo-on'}">${demo ? 'Выйти' : 'Открыть'}</button></div>
-    <div class="settings-footnote"><strong>Как считаем регулярность</strong><p>Если вы плавали хотя бы в два разных дня, мы считаем средний интервал между днями тренировок за всю историю и округляем его вверх до целого дня. Напоминание появляется, когда с последней тренировки прошло столько дней или больше.</p><p>Нырок · версия 1.0 · всё в вашем ритме</p></div>`);
-  document.querySelector('#import-file').addEventListener('change', async event => {
-    const file = event.target.files[0];
-    if (!file) return;
-    const errorBox = document.querySelector('#import-error');
-    try {
-      checkBackupSize(file.size);
-      const expectedRevision = storageRevision;
-      if (expectedRevision === undefined) throw new Error('Нет доступа к дневнику. Проверьте разрешения браузера и откройте приложение заново.');
-      const pendingImport = parseBackup(await file.text(), today);
-      if (errorBox.isConnected) showImportPreview(pendingImport, expectedRevision);
-    } catch (error) { errorBox.textContent = error.message; errorBox.hidden = false; event.target.value = ''; }
-  });
-}
-async function showTrash() {
-  if (demo) return;
-  openModal('Корзина', `<p class="modal-subtitle">Тренировку можно восстановить в течение ${TRASH_DAYS} дней после удаления.</p>
-    <div id="trash-list" aria-live="polite">Загрузка…</div>
-    <p id="trash-error" class="form-error" role="alert" hidden></p>
-    <div class="modal-actions between"><button class="button secondary" data-action="settings">Назад</button>
-      <button class="button danger-quiet" id="clear-trash" disabled>Очистить корзину</button></div>`);
-  const list = modalRoot.querySelector('#trash-list');
-  const clear = modalRoot.querySelector('#clear-trash');
-  const error = modalRoot.querySelector('#trash-error');
-  try {
-    const entries = await store.listTrash();
-    if (!list.isConnected) return;
-    list.innerHTML = entries.map(({ workout, deletedAt, trashId }) => `<div class="settings-item trash-item">
-      <div><h3>${esc(workout.title || 'Тренировка')}</h3>
-      <p>${dateLabel(workout.date, { day: 'numeric', month: 'long', year: 'numeric' })} · ${distanceLabel(totalDistance(workout))}<br>
-      Удалена ${esc(new Date(deletedAt).toLocaleString('ru-RU'))}</p></div>
-      <div class="trash-actions"><button class="button secondary small" data-restore="${esc(trashId)}">Восстановить</button>
-      <button class="button danger-quiet small" data-purge="${esc(trashId)}">Удалить навсегда</button></div></div>`).join('')
-      || '<p class="modal-subtitle">Корзина пуста.</p>';
-    clear.disabled = !entries.length;
-    clear.addEventListener('click', () => confirmPurge(entries));
-    list.addEventListener('click', async event => {
-      const button = event.target.closest('[data-restore], [data-purge]');
-      if (!button || button.disabled) return;
-      if (button.dataset.purge) return confirmPurge(entries, button.dataset.purge);
-      try {
-        await persist({ trashId: button.dataset.restore });
-        render();
-        await showTrash();
-        toast('Тренировка восстановлена');
-      } catch (reason) { error.textContent = reason.message; error.hidden = false; }
-    });
-  } catch (reason) { list.textContent = reason.message; }
-}
-
-function confirmPurge(entries, trashId) {
-  const workout = entries.find(entry => entry.trashId === trashId)?.workout;
-  if (trashId && !workout) return;
-  const title = workout ? 'Удалить тренировку навсегда?' : 'Очистить корзину?';
-  const label = workout ? `${workout.title || 'Тренировка'} · ${dateLabel(workout.date)}` :
-    `${entries.length} ${plural(entries.length, 'тренировка', 'тренировки', 'тренировок')}`;
-  openModal(title, `<p class="modal-subtitle">${esc(label)}. Восстановить ${workout ? 'запись' : 'эти записи'} из корзины больше не получится.</p>
-    <p id="purge-error" class="form-error" role="alert" hidden></p>
-    <div class="modal-actions"><button class="button secondary" data-action="trash">Отмена</button>
-      <button class="button danger" id="confirm-purge">${workout ? 'Удалить навсегда' : 'Очистить корзину'}</button></div>`);
-  const confirm = modalRoot.querySelector('#confirm-purge');
-  const error = modalRoot.querySelector('#purge-error');
-  confirm.addEventListener('click', async () => {
-    confirm.disabled = true;
-    try {
-      if (trashId) await store.purgeWorkout(trashId);
-      else await store.clearTrash(entries.map(entry => entry.trashId));
-      if (confirm.isConnected) await showTrash();
-    } catch (reason) { error.textContent = reason.message; error.hidden = false; }
-  });
-}
-
-async function showSnapshots() {
-  if (demo) return;
-  openModal('Снимки дневника', `<p class="modal-subtitle">До ${SNAPSHOT_LIMIT} последних снимков общим объёмом до ${SNAPSHOT_BYTES / 1024 / 1024} МиБ. Очистка данных браузера удалит их вместе с дневником.</p>
-    <div id="snapshot-list" aria-live="polite">Загрузка…</div>
-    <p class="form-error" id="snapshot-error" role="alert" hidden></p>
-    <div class="modal-actions"><button class="button secondary" data-action="settings">Назад</button></div>`);
-  const list = modalRoot.querySelector('#snapshot-list');
-  try {
-    const rows = await store.listSnapshots();
-    list.innerHTML = rows.map(row => {
-      const date = new Date(row.createdAt).toLocaleString('ru-RU');
-      const count = row.count === null ? 'Повреждённый исходник' : `${number(row.count)} ${plural(row.count, 'тренировка', 'тренировки', 'тренировок')}`;
-      return `<div class="settings-item"><div><h3>${esc(date)}</h3><p>${row.reason === 'restore' ? 'Перед восстановлением' : 'Перед импортом'} · ${esc(count)}</p></div>
-        <button class="button secondary small" data-action="${row.count === null ? 'snapshot-source' : 'snapshot-preview'}" data-id="${esc(row.id)}">${row.count === null ? 'Скачать' : 'Выбрать'}</button></div>`;
-    }).join('') || '<p class="modal-subtitle">Снимков пока нет.</p>';
-  } catch { list.textContent = 'Не удалось открыть снимки. Проверьте доступ к хранилищу браузера.'; }
-}
-
-async function selectSnapshot(id, downloadOnly) {
-  const error = modalRoot.querySelector('#snapshot-error');
-  if (demo || !error) return;
-  const expectedRevision = storageRevision;
-  try {
-    if (downloadOnly) return download(await store.getSnapshotSource(id), `nyrok-recovery-${id}.json`);
-    const { workouts: entries, checksum } = await store.previewSnapshot(id);
-    if (error.isConnected) showImportPreview(entries, expectedRevision, { id, checksum });
-  } catch (reason) { error.textContent = reason.message; error.hidden = false; }
-}
-
-function importSummary(entries) {
-  if (!entries) return '<p>Сведения недоступны</p>';
-  // Import replaces every saved entry, including dates beyond today's statistics.
-  let first = entries[0]?.date, last = first, meters = 0, unknown = 0;
-  for (const entry of entries) {
-    if (entry.date < first) first = entry.date;
-    if (entry.date > last) last = entry.date;
-    const distance = totalDistance(entry);
-    if (distance === null) unknown++;
-    else meters += distance;
-  }
-  const date = key => dateLabel(key, { day: '2-digit', month: '2-digit', year: 'numeric' });
-  const range = !first ? 'Нет дат' : first === last ? date(first) : `${date(first)} — ${date(last)}`;
-  return `<p><strong>${number(entries.length)}</strong> ${plural(entries.length, 'тренировка', 'тренировки', 'тренировок')}</p>
-    <p>${range}</p><p class="import-distance">${unknown && unknown < entries.length ? 'Известная' : 'Общая'} дистанция</p>
-    <strong>${unknown && unknown === entries.length ? 'Не указана' : distanceLabel(meters)}</strong>`;
-}
-function showImportPreview(pendingImport, expectedRevision, snapshot = null) {
-  const empty = pendingImport.length === 0;
-  const confirmEmpty = empty && (storageError || workouts.length > 0 || storageRevision !== expectedRevision);
-  openModal('Восстановить дневник?', `<p class="import-warning"><strong>${snapshot ? 'Восстановление' : 'Импорт'} полностью заменит текущий дневник.</strong> В нём останутся только тренировки из ${snapshot ? 'снимка' : 'файла'}. Перед заменой сохраним снимок текущего дневника.</p>
-    <div class="import-summary import-comparison">
-      <section><h3>Текущий дневник</h3><div id="import-current">${importSummary(storageError ? null : workouts)}</div></section>
-      <section><h3>${snapshot ? 'Выбранный снимок' : 'Копия из файла'}</h3>${importSummary(pendingImport)}</section>
-    </div>
-    <div data-backup-controls="import">${backupControls(true)}</div>
-    ${empty ? `<div class="form-error import-empty" id="empty-import-warning" ${confirmEmpty ? '' : 'hidden'}><p><strong>Резервная копия пуста.</strong> При замене будут удалены все данные текущего дневника.</p>
-      <label><input type="checkbox" id="confirm-empty-import" autocomplete="off">Я подтверждаю замену дневника пустой копией</label></div>` : ''}
-    <div id="import-confirm-error" class="form-error" role="alert" hidden></div><div class="modal-actions"><button class="button secondary" data-action="${snapshot ? 'snapshots' : 'settings'}">Отмена</button><button class="button primary" id="confirm-import" ${confirmEmpty ? 'disabled' : ''}>Заменить дневник</button></div>`);
-  const confirm = document.querySelector('#confirm-import');
-  const consent = empty ? document.querySelector('#confirm-empty-import') : null;
-  if (consent) consent.addEventListener('change', () => { confirm.disabled = !consent.checked; });
-  confirm.addEventListener('click', async () => {
-    if (empty && (confirmEmpty || storageError || workouts.length) && !consent?.checked) return;
-    try {
-      await persist({ type: 'import', workouts: pendingImport, expectedRevision, snapshot });
-      filterMonth = ''; filterSearch = '';
-      diaryLimit = DIARY_PAGE_SIZE;
-      closeModal(); render(); toast(snapshot ? 'Дневник восстановлен из снимка' : 'Дневник восстановлен из резервной копии');
-    } catch (error) { const element = document.querySelector('#import-confirm-error'); element.textContent = error.message; element.hidden = false; }
-  });
-}
-function download(blob, name) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url; a.download = name; a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 function navigate() {
   const { target, year } = currentRoute();
@@ -1080,7 +775,7 @@ document.addEventListener('keydown', event => { if (event.key === 'Escape') hide
 // The native toggle event does not bubble. Only the summary exists before the first opening.
 document.addEventListener('toggle', ({ target }) => {
   if (!target.open || !target.matches('details.exercise-disclosure') || target.childElementCount > 1) return;
-  const workout = workouts.find(w => w.id === target.dataset.id);
+  const workout = diary.workouts.find(w => w.id === target.dataset.id);
   if (!workout) return;
   const records = target.dataset.records ? new Set(target.dataset.records.split(' ')) : undefined;
   target.insertAdjacentHTML('beforeend', exerciseList(workout, records));
@@ -1093,12 +788,12 @@ document.addEventListener('click', async event => {
   if (action === 'add' || action === 'add-timed') showCreateChoice(today, action === 'add-timed');
   else if (action === 'add-date') showCreateChoice(target.dataset.date);
   else if (action === 'copy-template') {
-    const source = workouts.find(item => item.id === id);
+    const source = diary.workouts.find(item => item.id === id);
     if (source) showForm(null, today, copyWorkout(source, { today }));
     else toast('Исходная тренировка уже удалена.');
   }
   else if (action === 'close-modal') closeModal();
-  else if (action === 'library') openFavoriteLibrary({ getWorkouts: () => workouts, onChange: async (entry, name, original) => {
+  else if (action === 'library') openFavoriteLibrary({ getWorkouts: () => diary.workouts, onChange: async (entry, name, original) => {
     const [updated] = updateLibraryFavorite([original], entry, name);
     await persist({ before: original, after: updated });
     render();
@@ -1108,13 +803,13 @@ document.addEventListener('click', async event => {
   else if (action === 'achievement-history') showAchievementHistory(target.dataset.recordKey);
   else if (action === 'history-workout') { if (closeModal()) showDetail(id); }
   else if (action === 'quick-results') showQuickResults(id, target.dataset.exerciseId);
-  else if (action === 'edit') { const w = workouts.find(item => item.id === id); if (w) showForm(w); }
+  else if (action === 'edit') { const w = diary.workouts.find(item => item.id === id); if (w) showForm(w); }
   else if (action === 'day') showDay(target.dataset.date);
   else if (action === 'prev-month' || action === 'next-month') { calendarMonth = monthKey(action === 'prev-month' ? -1 : 1, `${calendarMonth}-01`); render(); }
   else if (action === 'calendar-today') { calendarMonth = today.slice(0, 7); render(); }
 
   else if (action === 'reset-filters') {
-    filterMonth = ''; filterSearch = '';
+    resetFilters();
     document.querySelector('#diary-month').value = '';
     document.querySelector('#diary-search').value = '';
     updateDiaryResults();
@@ -1123,33 +818,19 @@ document.addEventListener('click', async event => {
     statsPeriod = target.dataset.value; render();
     document.querySelector(`[data-action="stats-period"][data-value="${statsPeriod}"]`)?.focus();
   }
-  else if (action === 'settings') showSettings();
+  else if (action === 'settings') backups.showSettings();
   else if (action === 'drafts') await showDrafts();
-  else if (action === 'snapshots') await showSnapshots();
+  else if (action === 'snapshots') await backups.showSnapshots();
   else if (action === 'trash') await showTrash();
-  else if (action === 'snapshot-preview' || action === 'snapshot-source') await selectSnapshot(Number(id), action === 'snapshot-source');
-  else if (action === 'export') {
-    if (storageError) return toast('Не удалось прочитать дневник. Обычный экспорт недоступен.');
-    try {
-      const example = demo;
-      const blob = example ? backupBlob(workouts) : await refreshDiary({ backup: true });
-      if (!blob) return toast('Не удалось прочитать дневник. Обычный экспорт недоступен.');
-      download(blob, `nyrok-${example ? 'example-' : ''}${today}.json`);
-      toast('Резервная копия подготовлена');
-    } catch (error) {
-      const errorBox = modalRoot.querySelector('#import-error, #import-confirm-error');
-      errorBox.textContent = error.message;
-      errorBox.hidden = false;
-    }
-  }
-  else if (action === 'export-raw') {
-    const blob = await store.getRecoveryBackup();
-    if (!blob) { canRecover = false; return refreshBackupControls(); }
-    download(blob, `nyrok-recovery-${today}.json`);
-  }
+  else if (action === 'snapshot-preview' || action === 'snapshot-source') await backups.selectSnapshot(Number(id), action === 'snapshot-source');
+  else if (action === 'export') await backups.exportBackup();
+  else if (action === 'export-raw') await backups.exportSource();
   else if (action === 'choose-import') document.querySelector('#import-file').click();
-  else if (action === 'demo-on') { if (!demo) { realWorkouts = workouts; workouts = createDemo(today); demo = true; } closeModal(); render(); toast('Открыт пример. Ваш дневник не изменён.'); }
-  else if (action === 'demo-off') { workouts = realWorkouts; demo = false; closeModal(); render(); }
+  else if (action === 'demo-on' || action === 'demo-off') {
+    diary.setDemo(action === 'demo-on', today);
+    closeModal(); render();
+    if (diary.demo) toast('Открыт пример. Ваш дневник не изменён.');
+  }
 });
 document.addEventListener('change', event => {
   if (event.target.id === 'report-year') {
@@ -1167,46 +848,11 @@ document.addEventListener('input', event => {
     updateDiaryResults(filterSearch ? 180 : 0);
   }
 });
-async function refreshDiary({ initial = false, backup = false } = {}) {
-  const request = ++readSequence;
-  let current;
-  try {
-    current = await (backup ? store.getBackup() : store.getAll());
-  } catch (error) {
-    if (!(error instanceof DiaryReadError)) throw error;
-    current = error;
-  }
-  // A later read or a completed write takes precedence over a delayed response.
-  if (request !== readSequence) return;
-  const failed = current instanceof DiaryReadError;
-  if (!initial && failed === Boolean(storageError) && current.revision === storageRevision) return current.blob;
-  storageRevision = current.revision;
-  canRecover = failed && current.canRecover;
-  if (failed) {
-    storageError = initial
-      ? 'Не удалось прочитать сохранённый дневник. Исходные данные не изменены. Откройте «Данные» для восстановления.'
-      : 'Данные изменились в другой вкладке, но их не удалось прочитать. Откройте «Данные».';
-  } else {
-    if (demo) realWorkouts = current.workouts; else workouts = current.workouts;
-    storageError = '';
-  }
-  render();
-  if (!initial) {
-    refreshBackupControls();
-    // Open dialogs must read the new snapshot only after the asynchronous refresh.
-    window.dispatchEvent(new Event('nyrok:diary-updated'));
-    if (!storageError && !saving) toast('Дневник обновлён в другой вкладке');
-  }
-  return current.blob;
-}
-store.subscribe(() => refreshDiary());
-await refreshDiary({ initial: true });
-if (!storageError) await showDrafts(true);
-function pruneTrash() {
-  if (!storageError && !store.readOnlyMessage) store.pruneTrash().catch(() => {}); // Retry on the next access.
-}
-pruneTrash();
+
+await diary.start();
+if (!diary.storageError) await showDrafts(true);
+diary.pruneTrash();
 setInterval(() => {
   const now = dateKey();
-  if (now !== today) { today = now; render(); pruneTrash(); }
+  if (now !== today) { today = now; render(); diary.pruneTrash(); }
 }, 30000);

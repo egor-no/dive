@@ -1,0 +1,157 @@
+import { parseBackup, totalDistance } from './domain.js';
+import { checkBackupSize, MAX_BACKUP_MIB } from './storage.js';
+import { SNAPSHOT_LIMIT, SNAPSHOT_BYTES } from './diary-snapshots.js';
+import { TRASH_DAYS } from './workout-trash.js';
+import { dateLabel, distanceLabel, esc, icon, number, plural, showError } from './ui.js';
+
+function importSummary(entries) {
+  if (!entries) return '<p>Сведения недоступны</p>';
+  // Import replaces every saved entry, including dates beyond today's statistics.
+  let first = entries[0]?.date, last = first, meters = 0, unknown = 0;
+  for (const entry of entries) {
+    if (entry.date < first) first = entry.date;
+    if (entry.date > last) last = entry.date;
+    const distance = totalDistance(entry);
+    if (distance === null) unknown++;
+    else meters += distance;
+  }
+  const date = key => dateLabel(key, { day: '2-digit', month: '2-digit', year: 'numeric' });
+  const range = !first ? 'Нет дат' : first === last ? date(first) : `${date(first)} — ${date(last)}`;
+  return `<p><strong>${number(entries.length)}</strong> ${plural(entries.length, 'тренировка', 'тренировки', 'тренировок')}</p>
+    <p>${range}</p><p class="import-distance">${unknown && unknown < entries.length ? 'Известная' : 'Общая'} дистанция</p>
+    <strong>${unknown && unknown === entries.length ? 'Не указана' : distanceLabel(meters)}</strong>`;
+}
+
+function download(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function createBackupUI({ store, diary, persist, modalRoot, openModal, closeModal, render, toast, getToday, resetFilters }) {
+  function backupControls(importing) {
+    if (diary.storageError) {
+      return `<p class="import-warning" role="alert">Не удалось прочитать существующий дневник. Обычный экспорт недоступен.
+        ${importing ? 'При подтверждении импорта исходные данные будут заменены.' : ''}
+        ${diary.canRecover ? 'Перед заменой скачайте исходные данные для восстановления.' : 'Исходные данные недоступны для скачивания.'}</p>
+        ${diary.canRecover ? `<button class="text-link" data-action="export-raw">${icon('download')}Скачать исходник</button>` : ''}`;
+    }
+    if (importing) return `<button class="text-link" data-action="export">${icon('download')}Скачать текущий дневник перед заменой</button>`;
+    const count = `${diary.workouts.length} ${plural(diary.workouts.length, 'запись', 'записи', 'записей')}`;
+    return `<div class="settings-item"><div><h3>Экспорт дневника</h3><p>${count} · JSON${diary.demo ? ' · пример' : ''}</p></div><button class="button secondary small" data-action="export">${icon('download')}Скачать</button></div>`;
+  }
+  function refreshBackupControls() {
+    const controls = modalRoot.querySelector('[data-backup-controls]');
+    if (!controls) return;
+    const importing = controls.dataset.backupControls === 'import';
+    controls.innerHTML = backupControls(importing);
+    if (!importing) return;
+    modalRoot.querySelector('#import-current').innerHTML = importSummary(diary.storageError ? null : diary.workouts);
+    const warning = modalRoot.querySelector('#empty-import-warning');
+    if (warning && (diary.storageError || diary.workouts.length)) {
+      warning.hidden = false;
+      modalRoot.querySelector('#confirm-empty-import').checked = false;
+      modalRoot.querySelector('#confirm-import').disabled = true;
+    }
+  }
+
+  function showSettings() {
+    openModal('Ваши данные', `<p class="modal-subtitle">Личный дневник остаётся личным.</p>
+      <div class="privacy-note">${icon('shield')}<div><strong>На этом устройстве, в этом браузере</strong><p>Без аккаунта и облака. Очистка данных браузера удалит дневник. Время от времени сохраняйте резервную копию.</p></div></div>
+      <div data-backup-controls="settings">${backupControls(false)}</div>
+      <div class="settings-item"><div><h3>Восстановление из файла</h3><p>JSON до ${MAX_BACKUP_MIB} МиБ. Перед заменой покажем состав копии.</p></div><button class="button secondary small" data-action="choose-import" ${diary.demo ? 'disabled' : ''}>${icon('upload')}Импорт</button><input id="import-file" type="file" accept=".json,application/json" hidden></div>
+      <div id="import-error" class="form-error" role="alert" hidden></div>
+      ${diary.demo ? '' : `<div class="settings-item"><div><h3>Снимки дневника</h3><p>Сохраняются на этом устройстве перед импортом и восстановлением.</p></div><button class="button secondary small" data-action="snapshots">Открыть</button></div>`}
+      ${diary.demo ? '' : `<div class="settings-item"><div><h3>Черновики</h3><p>Незавершённые тренировки и результаты на этом устройстве.</p></div><button class="button secondary small" data-action="drafts">${icon('edit')}Открыть</button></div>
+      <div class="settings-item"><div><h3>Корзина</h3><p>Удалённые тренировки хранятся ${TRASH_DAYS} дней.</p></div><button class="button secondary small" data-action="trash">${icon('trash')}Открыть</button></div>`}
+      <div class="settings-item"><div><h3>Посмотреть пример</h3><p>Знакомство с заполненным дневником.<br>Ваши записи останутся на месте.</p></div><button class="button secondary small" data-action="${diary.demo ? 'demo-off' : 'demo-on'}">${diary.demo ? 'Выйти' : 'Открыть'}</button></div>
+      <div class="settings-footnote"><strong>Как считаем регулярность</strong><p>Если вы плавали хотя бы в два разных дня, мы считаем средний интервал между днями тренировок за всю историю и округляем его вверх до целого дня. Напоминание появляется, когда с последней тренировки прошло столько дней или больше.</p><p>Нырок · версия 1.0 · всё в вашем ритме</p></div>`);
+    document.querySelector('#import-file').addEventListener('change', async event => {
+      const file = event.target.files[0];
+      if (!file) return;
+      const errorBox = document.querySelector('#import-error');
+      try {
+        checkBackupSize(file.size);
+        const expectedRevision = diary.revision;
+        if (expectedRevision === undefined) throw new Error('Нет доступа к дневнику. Проверьте разрешения браузера и откройте приложение заново.');
+        const pendingImport = parseBackup(await file.text(), getToday());
+        if (errorBox.isConnected) showImportPreview(pendingImport, expectedRevision);
+      } catch (error) { showError(errorBox, error); event.target.value = ''; }
+    });
+  }
+
+  async function showSnapshots() {
+    if (diary.demo) return;
+    openModal('Снимки дневника', `<p class="modal-subtitle">До ${SNAPSHOT_LIMIT} последних снимков общим объёмом до ${SNAPSHOT_BYTES / 1024 / 1024} МиБ. Очистка данных браузера удалит их вместе с дневником.</p>
+      <div id="snapshot-list" aria-live="polite">Загрузка…</div>
+      <p class="form-error" id="snapshot-error" role="alert" hidden></p>
+      <div class="modal-actions"><button class="button secondary" data-action="settings">Назад</button></div>`);
+    const list = modalRoot.querySelector('#snapshot-list');
+    try {
+      const rows = await store.listSnapshots();
+      list.innerHTML = rows.map(row => {
+        const date = new Date(row.createdAt).toLocaleString('ru-RU');
+        const count = row.count === null ? 'Повреждённый исходник' : `${number(row.count)} ${plural(row.count, 'тренировка', 'тренировки', 'тренировок')}`;
+        return `<div class="settings-item"><div><h3>${esc(date)}</h3><p>${row.reason === 'restore' ? 'Перед восстановлением' : 'Перед импортом'} · ${esc(count)}</p></div>
+          <button class="button secondary small" data-action="${row.count === null ? 'snapshot-source' : 'snapshot-preview'}" data-id="${esc(row.id)}">${row.count === null ? 'Скачать' : 'Выбрать'}</button></div>`;
+      }).join('') || '<p class="modal-subtitle">Снимков пока нет.</p>';
+    } catch { list.textContent = 'Не удалось открыть снимки. Проверьте доступ к хранилищу браузера.'; }
+  }
+
+  async function selectSnapshot(id, downloadOnly) {
+    const error = modalRoot.querySelector('#snapshot-error');
+    if (diary.demo || !error) return;
+    const expectedRevision = diary.revision;
+    try {
+      if (downloadOnly) return download(await store.getSnapshotSource(id), `nyrok-recovery-${id}.json`);
+      const { workouts: entries, checksum } = await store.previewSnapshot(id);
+      if (error.isConnected) showImportPreview(entries, expectedRevision, { id, checksum });
+    } catch (reason) { showError(error, reason); }
+  }
+
+  function showImportPreview(pendingImport, expectedRevision, snapshot = null) {
+    const empty = pendingImport.length === 0;
+    const confirmEmpty = empty && (diary.storageError || diary.workouts.length > 0 || diary.revision !== expectedRevision);
+    openModal('Восстановить дневник?', `<p class="import-warning"><strong>${snapshot ? 'Восстановление' : 'Импорт'} полностью заменит текущий дневник.</strong> В нём останутся только тренировки из ${snapshot ? 'снимка' : 'файла'}. Перед заменой сохраним снимок текущего дневника.</p>
+      <div class="import-summary import-comparison">
+        <section><h3>Текущий дневник</h3><div id="import-current">${importSummary(diary.storageError ? null : diary.workouts)}</div></section>
+        <section><h3>${snapshot ? 'Выбранный снимок' : 'Копия из файла'}</h3>${importSummary(pendingImport)}</section>
+      </div>
+      <div data-backup-controls="import">${backupControls(true)}</div>
+      ${empty ? `<div class="form-error import-empty" id="empty-import-warning" ${confirmEmpty ? '' : 'hidden'}><p><strong>Резервная копия пуста.</strong> При замене будут удалены все данные текущего дневника.</p>
+        <label><input type="checkbox" id="confirm-empty-import" autocomplete="off">Я подтверждаю замену дневника пустой копией</label></div>` : ''}
+      <div id="import-confirm-error" class="form-error" role="alert" hidden></div><div class="modal-actions"><button class="button secondary" data-action="${snapshot ? 'snapshots' : 'settings'}">Отмена</button><button class="button primary" id="confirm-import" ${confirmEmpty ? 'disabled' : ''}>Заменить дневник</button></div>`);
+    const confirm = document.querySelector('#confirm-import');
+    const consent = empty ? document.querySelector('#confirm-empty-import') : null;
+    if (consent) consent.addEventListener('change', () => { confirm.disabled = !consent.checked; });
+    confirm.addEventListener('click', async () => {
+      if (empty && (confirmEmpty || diary.storageError || diary.workouts.length) && !consent?.checked) return;
+      try {
+        await persist({ type: 'import', workouts: pendingImport, expectedRevision, snapshot });
+        resetFilters();
+        closeModal(); render(); toast(snapshot ? 'Дневник восстановлен из снимка' : 'Дневник восстановлен из резервной копии');
+      } catch (error) { showError(document.querySelector('#import-confirm-error'), error); }
+    });
+  }
+
+  async function exportBackup() {
+    try {
+      const example = diary.demo;
+      const blob = await diary.getBackup();
+      if (!blob) return toast('Не удалось прочитать дневник. Обычный экспорт недоступен.');
+      download(blob, `nyrok-${example ? 'example-' : ''}${getToday()}.json`);
+      toast('Резервная копия подготовлена');
+    } catch (error) {
+      showError(modalRoot.querySelector('#import-error, #import-confirm-error'), error);
+    }
+  }
+
+  async function exportSource() {
+    const blob = await diary.getRecoveryBackup();
+    if (!blob) return refreshBackupControls();
+    download(blob, `nyrok-recovery-${getToday()}.json`);
+  }
+
+  return { showSettings, refreshBackupControls, showSnapshots, selectSnapshot, exportBackup, exportSource };
+}
