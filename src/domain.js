@@ -1,4 +1,5 @@
 import { byteLength, checkBackupSize, checkWorkoutCount } from './storage-limits.js';
+import { checkBackupText, checkProgramComplexity } from './backup-validation.js';
 export { MAX_WORKOUTS } from './storage-limits.js';
 
 export const STYLES = {
@@ -299,15 +300,24 @@ export function validateStoredWorkout(input, today, previous) {
 }
 
 export function parseBackup(value, today = dateKey(), { existing = false } = {}) {
-  if (!existing) checkBackupSize(byteLength(value));
+  if (!existing) checkBackupText(value);
   let data;
   try { data = JSON.parse(value); } catch { throw new Error('Не удалось прочитать JSON. Выберите файл резервной копии.'); }
   if (!data || ![1, 2, 3, 4].includes(data.version) || !Array.isArray(data.workouts)) throw new Error('Неподдерживаемый формат. Нужна резервная копия Нырка версии 1, 2, 3 или 4.');
   if (!existing) checkWorkoutCount(data.workouts.length);
   const ids = new Set();
+  let migratedBytes = 0;
   return data.workouts.map((item, index) => {
     let workout;
-    try { workout = data.version === 1 ? migrateLegacyWorkout(item, today) : data.version === 2 ? migrateV2Workout(item, today) : validateStoredWorkout(item, today); }
+    try {
+      if (!existing) checkProgramComplexity(item, data.version);
+      workout = data.version === 1 ? migrateLegacyWorkout(item, today) : data.version === 2 ? migrateV2Workout(item, today) : validateStoredWorkout(item, today);
+      // v2 expands each exercise into a block. Stop before building a huge v4 export.
+      if (!existing && data.version === 2) {
+        migratedBytes += byteLength(JSON.stringify(workout, null, 2));
+        checkBackupSize(migratedBytes, 'Размер копии после преобразования');
+      }
+    }
     catch (error) { throw new Error(`Запись ${index + 1}: ${error.message}`); }
     if (ids.has(workout.id)) throw new Error(`В файле повторяется идентификатор записи ${index + 1}.`);
     ids.add(workout.id);

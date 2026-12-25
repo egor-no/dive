@@ -1,4 +1,5 @@
 import { backupJSON, parseBackup, validateStoredWorkout } from './domain.js';
+import { checkProgramComplexity } from './backup-validation.js';
 import { byteLength, checkBackupSize, checkDiaryLimits, checkWorkoutCount, diaryBytes, diaryState,
   diaryWarning, exceedsLimits, SNAPSHOT_BYTES } from './storage-limits.js';
 export { checkBackupSize, MAX_BACKUP_MIB } from './storage-limits.js';
@@ -99,6 +100,7 @@ function writePrepared(storage, normalized, raw, expectedRaw) {
 
 // Apply only the submitted workout to the latest diary. The original comes from the open form.
 export function applyWorkoutChange(current, { before, after }) {
+  if (after) checkProgramComplexity(after);
   const id = before?.id ?? after.id;
   const actual = current.find(item => item.id === id);
   if (!before) {

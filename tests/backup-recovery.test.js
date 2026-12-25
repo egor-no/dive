@@ -768,12 +768,36 @@ test('readable UTF-8 export above 5 MiB can be restored without losing data', as
   assert.deepEqual(readWorkouts(ui.storage), entries);
 });
 
+test('unsafe import never reaches confirmation or writes a partial diary, then a valid retry works', async t => {
+  const ui = await openSettings(t, valid);
+  const mixed = fields => backupJSON([workout, { ...workout, id: 'other', ...fields }]);
+  const oversized = { rounds: 10001, id: 'b', title: 'Блок', exercises: [{
+    id: 'e', distance: 50, style: 'freestyle', description: '', technique: '', resultMode: 'best', results: [],
+  }] };
+  for (const [file, message] of [
+    [new Blob([damaged]), /прочитать JSON/],
+    [new Blob(['{"version":4,"workouts":[],"extra":"', new Uint8Array([0xff]), '"}']), /UTF-8/],
+    [new Blob([mixed({ metadata: [{ constructor: 1 }] })]), /запрещённое/],
+    [new Blob([mixed({ blocks: [oversized] })]), /Запись 2.*10 000 выполнений/],
+    [new Blob([mixed({ id: workout.id })]), /повторяется/],
+  ]) {
+    await ui.preview(file);
+    assert.match(ui.select('#import-error').textContent, message);
+    assert.doesNotMatch(ui.html(), /id="confirm-import"/);
+    assert.equal(ui.storage.raw, valid);
+    assert.deepEqual(ui.writes, []);
+  }
+  await ui.preview(new Blob([mixed({ title: 'Вторая' })]));
+  assert.match(ui.html(), /id="confirm-import"/);
+  assert.equal(ui.storage.raw, valid);
+});
+
 test('the shared file limit is inclusive and oversized files are rejected before reading', async t => {
   const ui = await openSettings(t, valid);
   const limit = MAX_BACKUP_MIB * 1024 * 1024;
   assert.doesNotThrow(() => checkBackupSize(limit));
   let read = false;
-  await ui.preview({ size: limit + 1, async text() { read = true; return valid; } });
+  await ui.preview({ size: limit + 1, async arrayBuffer() { read = true; return new TextEncoder().encode(valid); } });
   assert.equal(read, false);
   assert.match(ui.select('#import-error').textContent, /превышает .* МиБ/);
   assert.doesNotMatch(ui.html(), /id="confirm-import"/);

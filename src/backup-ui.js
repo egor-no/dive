@@ -1,6 +1,6 @@
 import { parseBackup, totalDistance } from './domain.js';
 import { measureDiary } from './storage.js';
-import { ARCHIVE_BYTES, MIB, MAX_BACKUP_MIB, SNAPSHOT_LIMIT, SNAPSHOT_BYTES, archiveWarning, checkBackupSize, diaryWarning } from './storage-limits.js';
+import { ARCHIVE_BYTES, MIB, MAX_BACKUP_MIB, SNAPSHOT_LIMIT, SNAPSHOT_BYTES, archiveWarning, checkBackupSize, checkDiaryLimits, diaryWarning } from './storage-limits.js';
 import { TRASH_DAYS } from './workout-trash.js';
 import { dateLabel, distanceLabel, esc, icon, number, plural, showError } from './ui.js';
 
@@ -78,7 +78,11 @@ export function createBackupUI({ store, diary, persist, modalRoot, openModal, cl
         checkBackupSize(file.size);
         const expectedRevision = diary.revision;
         if (expectedRevision === undefined) throw new Error('Нет доступа к дневнику. Проверьте разрешения браузера и откройте приложение заново.');
-        const pendingImport = parseBackup(await file.text(), getToday());
+        const bytes = await file.arrayBuffer();
+        let text;
+        try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+        catch { throw new Error('Не удалось прочитать файл. Нужен JSON в кодировке UTF-8.'); }
+        const pendingImport = parseBackup(text, getToday());
         if (errorBox.isConnected) showImportPreview(pendingImport, expectedRevision, null, file.size);
       } catch (error) { showError(errorBox, error); event.target.value = ''; }
     });
@@ -116,6 +120,7 @@ export function createBackupUI({ store, diary, persist, modalRoot, openModal, cl
 
   function showImportPreview(pendingImport, expectedRevision, snapshot = null, fileBytes = 0) {
     const usage = measureDiary(pendingImport);
+    if (!snapshot) checkDiaryLimits(usage);
     const warning = diaryWarning({ ...usage, backup: Math.max(usage.backup, fileBytes) });
     const empty = pendingImport.length === 0;
     const confirmEmpty = empty && (diary.storageError || diary.workouts.length > 0 || diary.revision !== expectedRevision);
