@@ -9,11 +9,13 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { securityHeaders, serve } from '../scripts/server.mjs';
 
 const browser = process.env.NYROK_TEST_BROWSER;
 const isolated = { skip: !browser && 'Set NYROK_TEST_BROWSER to run in an isolated browser' };
 test('IndexedDB workout store', isolated, t => runBrowserCases(t, 'indexeddb-store'));
 test('Safe DOM rendering', isolated, t => runBrowserCases(t, 'safe-rendering'));
+test('CSP application flows', isolated, t => runBrowserCases(t, 'csp'));
 
 async function runBrowserCases(t, suite) {
   const modules = new Map();
@@ -60,6 +62,18 @@ async function runBrowserCases(t, suite) {
   });
   const results = await new Promise((done, fail) => {
     server = createServer(async (req, res) => {
+      if (suite === 'csp') {
+        // Run at top level: production headers forbid framing and inline runners.
+        if (req.url === '/') {
+          const html = app.toString().replace('<head>', '<head><script src="/tests/csp.browser.js"></script>');
+          return res.writeHead(200, { ...securityHeaders, 'Content-Type': 'text/html; charset=utf-8' }).end(html);
+        }
+        if (req.url.startsWith('/results?')) {
+          res.writeHead(204).end();
+          return done(decodeURIComponent(req.url.slice('/results?'.length)));
+        }
+        if (req.url !== '/tests/csp.browser.js') return serve(req, res);
+      }
       if (req.url === '/') return res.writeHead(200, { 'Content-Type': 'text/html' }).end(page);
       if (req.url === '/draft-test') return res.writeHead(200, { 'Content-Type': 'text/html' }).end(app);
       if (req.url === '/wait') { pending = res; return; }
@@ -73,10 +87,11 @@ async function runBrowserCases(t, suite) {
     });
     server.on('error', fail);
     server.listen(0, '127.0.0.1', () => {
-      child = spawn(browser, ['--headless=new', '--dump-dom', '--no-first-run', '--no-default-browser-check',
+      // Card rendering waits for document.fonts.ready, so let the CSP page finish loading.
+      child = spawn(browser, ['--headless=new', ...(suite === 'csp' ? [] : ['--dump-dom']), '--no-first-run', '--no-default-browser-check',
         '--disable-background-networking', '--disable-sync', '--disable-extensions', '--disable-gpu',
         '--user-data-dir=' + profile, 'http://127.0.0.1:' + server.address().port], { windowsHide: true, stdio: 'ignore' });
-      timeout = setTimeout(() => fail(new Error('IndexedDB test timeout')), 45000);
+      timeout = setTimeout(() => fail(new Error(suite + ' test timeout')), 45000);
       child.on('error', fail);
       child.on('exit', code => { if (code) fail(new Error('Browser exited before reporting: ' + code)); });
     });
