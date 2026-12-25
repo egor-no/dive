@@ -13,7 +13,7 @@ export function trashEntry(workout, position, version = 4) {
 
 export function readTrashedWorkout(entry) {
   if (!entry || expired(entry)) throw changed();
-  const [workout] = parseBackup(JSON.stringify({ version: entry.version, workouts: [entry.workout] }));
+  const [workout] = parseBackup(JSON.stringify({ version: entry.version, workouts: [entry.workout] }), undefined, { existing: true });
   if (workout.id !== entry.workoutId) throw changed();
   return workout;
 }

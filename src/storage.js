@@ -1,4 +1,7 @@
-import { backupJSON, parseBackup, MAX_WORKOUTS, validateStoredWorkout } from './domain.js';
+import { backupJSON, parseBackup, validateStoredWorkout } from './domain.js';
+import { byteLength, checkBackupSize, checkDiaryLimits, checkWorkoutCount, diaryBytes, diaryState,
+  diaryWarning, exceedsLimits, SNAPSHOT_BYTES } from './storage-limits.js';
+export { checkBackupSize, MAX_BACKUP_MIB } from './storage-limits.js';
 import { existingMigration, makeSnapshot, snapshotArchive } from './diary-snapshots.js';
 import { manageTrash, moveLocalWorkout, restoreInto, settleLocalTrash, trashEntry } from './workout-trash.js';
 export const STORAGE_KEY = 'nyrok.workouts.v1';
@@ -10,8 +13,6 @@ function requireLocalDiary(storage) {
     throw new Error('Дневник переносится или уже перенесён в IndexedDB. Запись в прежнее хранилище заблокирована.');
   }
 }
-export const MAX_BACKUP_MIB = 32;
-const MAX_BACKUP_BYTES = MAX_BACKUP_MIB * 1024 * 1024;
 export const READ_ONLY_MESSAGE = 'Без Web Locks доступны только чтение и экспорт дневника. Для сохранения откройте приложение через HTTPS или localhost в браузере с поддержкой Web Locks.';
 
 export function workoutLocks() {
@@ -20,19 +21,32 @@ export function workoutLocks() {
 }
 
 export function parseStoredWorkouts(raw) {
-  return raw === null ? [] : parseBackup(raw);
+  return raw === null ? [] : parseBackup(raw, undefined, { existing: true });
 }
 export function readWorkouts(storage) {
   return parseStoredWorkouts(storage.getItem(STORAGE_KEY));
 }
 
-export function checkBackupSize(bytes, label = 'Размер файла') {
-  if (bytes > MAX_BACKUP_BYTES) {
-    throw new Error(`${label} превышает ${MAX_BACKUP_MIB} МиБ. Дневник не изменён.`);
-  }
+// Both the exact stored image and its normalized v4 re-import must fit.
+export function measureDiary(workouts, rows = workouts, state = diaryState(rows)) {
+  const active = diaryBytes(rows, state);
+  const imported = rows === workouts ? active : diaryBytes(workouts, diaryState(workouts, state.migrationId ?? null));
+  return { count: workouts.length, active: Math.max(active, imported), backup: new Blob([backupJSON(workouts)]).size };
+}
+
+export function limitStatus(usage) {
+  const warning = diaryWarning(usage);
+  return warning ? { warning, oversized: exceedsLimits(usage) } : {};
+}
+
+function localUsage(workouts, raw) {
+  if (!raw) return measureDiary(workouts);
+  const source = JSON.parse(raw);
+  return measureDiary(workouts, source.workouts, diaryState(source.workouts, undefined, source.version));
 }
 
 export function backupBlob(workouts) {
+  checkWorkoutCount(workouts.length);
   const file = new Blob([backupJSON(workouts)], { type: 'application/json;charset=utf-8' });
   checkBackupSize(file.size, 'Размер резервной копии после форматирования');
   return file;
@@ -42,26 +56,29 @@ function sameDiary(raw, expected) {
   if (raw === expected) return true;
   if (raw == null || expected == null) return false;
   // Ignore indentation and exportedAt only for readable diaries. Recovery needs an exact match.
-  try { return JSON.stringify(parseBackup(raw)) === JSON.stringify(parseBackup(expected)); }
+  try { return JSON.stringify(parseStoredWorkouts(raw)) === JSON.stringify(parseStoredWorkouts(expected)); }
   catch { return false; }
 }
 
 // Both backends must accept only diaries that can be exported and restored.
-export function prepareDiaryWrite(workouts) {
-  if (workouts.length > MAX_WORKOUTS) throw new Error('Дневник вмещает до 10 000 записей. Экспортируйте резервную копию.');
+export function validateDiary(workouts, reducing = false) {
+  if (!reducing) checkWorkoutCount(workouts.length);
   const normalized = workouts.map(workout => validateStoredWorkout(workout));
   const ids = new Set(normalized.map(workout => workout.id));
   if (ids.size !== normalized.length) throw new Error('Идентификаторы записей должны быть уникальны.');
-  const raw = backupJSON(normalized, { compact: true });
-  // Skip building a second copy for small diaries. The v4 format fits well within
-  // 8 bytes per compact UTF-16 unit: up to 3 for UTF-8 plus under 3 for ASCII indentation.
-  if (raw.length > MAX_BACKUP_BYTES / 8) backupBlob(normalized);
-  return { workouts: normalized, raw };
+  return normalized;
+}
+
+export function prepareDiaryWrite(workouts, previous, source) {
+  const normalized = validateDiary(workouts, Boolean(previous));
+  const usage = measureDiary(normalized);
+  checkDiaryLimits(usage, previous && exceedsLimits(usage) ? localUsage(previous, source) : null);
+  return { workouts: normalized, raw: backupJSON(normalized, { compact: true }) };
 }
 
 // Low-level localStorage writer. All localStorage writes go through commitWorkouts.
-export function writeWorkouts(storage, workouts, expectedRaw) {
-  const { workouts: normalized, raw } = prepareDiaryWrite(workouts);
+export function writeWorkouts(storage, workouts, expectedRaw, previous) {
+  const { workouts: normalized, raw } = prepareDiaryWrite(workouts, previous, expectedRaw);
   return writePrepared(storage, normalized, raw, expectedRaw);
 }
 
@@ -120,18 +137,30 @@ export async function commitWorkouts(storage, change, locks = workoutLocks(), op
         throw new Error('Дневник изменился в другой вкладке. Импорт отменён. Проверьте дневник и выберите файл заново.');
       }
       const prepared = prepareDiaryWrite(change.workouts);
-      let count;
-      try { count = parseStoredWorkouts(raw).length; } catch { count = null; }
-      const protection = await makeSnapshot('local', raw ?? backupJSON([]), count, change.selected ? 'restore' : 'import');
+      let current;
+      try { current = parseStoredWorkouts(raw); } catch { current = null; }
+      // Unreadable sources remain download-only. Never classify a size error as corruption.
+      if (current) checkDiaryLimits(localUsage(current, raw));
+      if (change.selected) checkDiaryLimits(localUsage(prepared.workouts, change.selected.data));
+      // A legacy pretty-printed file may fit only after removing whitespace.
+      let data = raw ?? backupJSON([]);
+      if (current && byteLength(data) > SNAPSHOT_BYTES) data = JSON.stringify(JSON.parse(data));
+      const protection = await makeSnapshot('local', data, current?.length ?? null, change.selected ? 'restore' : 'import');
       // localStorage cannot join the IndexedDB transaction. Wait for durable
       // snapshot completion first, then recheck the exact source under the lock.
-      await snapshotArchive(options).save(protection, change.selected);
-      requireLocalDiary(storage);
-      if (storage.getItem(STORAGE_KEY) !== raw) throw new Error('Дневник изменился в другой вкладке. Импорт отменён.');
-      return writePrepared(storage, prepared.workouts, change.selected?.data ?? prepared.raw, raw);
+      const undoSnapshot = await snapshotArchive(options).save(protection, change.selected);
+      try {
+        requireLocalDiary(storage);
+        if (storage.getItem(STORAGE_KEY) !== raw) throw new Error('Дневник изменился в другой вкладке. Импорт отменён.');
+        return writePrepared(storage, prepared.workouts, change.selected?.data ?? prepared.raw, raw);
+      } catch (error) {
+        try { await undoSnapshot(); }
+        catch { throw new Error(`${error.message} Не удалось вернуть прежний состав архива снимков.`, { cause: error }); }
+        throw error;
+      }
     }
     const previous = parseStoredWorkouts(raw);
-    if (change.after) return { previous, ...writeWorkouts(storage, applyWorkoutChange(previous, change), raw) };
+    if (change.after) return { previous, ...writeWorkouts(storage, applyWorkoutChange(previous, change), raw, change.before && previous) };
 
     const source = raw === null ? { version: 4, workouts: [] } : JSON.parse(raw);
     const restoring = change.type === 'restore';
@@ -140,16 +169,17 @@ export async function commitWorkouts(storage, change, locks = workoutLocks(), op
     const deleted = restoring ? null : trashEntry(source.workouts[index], index, source.version);
     return moveLocalWorkout(options, deleted, change.trashId, entry => {
       const next = restoring ? restoreInto(previous, entry) : remaining;
-      const prepared = prepareDiaryWrite(next);
+      const normalized = validateDiary(next, !restoring);
       // Keep raw fields unknown to the current validator, including nested metadata.
       const records = source.version >= 3 ? source.workouts : previous.slice();
       if (restoring) records.splice(entry.position, 0, entry.version >= 3 ? entry.workout : next.find(w => w.id === entry.workoutId));
       else records.splice(index, 1);
       const updated = backupJSON(records, { compact: true });
-      if (updated.length > MAX_BACKUP_BYTES / 8) backupBlob(records);
+      const usage = measureDiary(normalized, records);
+      checkDiaryLimits(usage, !restoring && exceedsLimits(usage) ? localUsage(previous, raw) : null);
       requireLocalDiary(storage);
       if (storage.getItem(STORAGE_KEY) !== raw) throw new Error('Дневник изменился в другой вкладке. Операция отменена.');
-      return { previous, ...writePrepared(storage, prepared.workouts, updated, raw) };
+      return { previous, ...writePrepared(storage, normalized, updated, raw) };
     }, () => readWorkouts(storage));
   });
 }
@@ -182,6 +212,7 @@ export function createWorkoutStore({
     if (entry.source !== 'local') throw new Error('Снимок относится к другому хранилищу.');
     const workouts = parseStoredWorkouts(entry.data);
     if (workouts.length !== entry.count) throw new Error('Количество записей в снимке не совпадает.');
+    checkDiaryLimits(localUsage(workouts, entry.data));
     return { workouts, entry };
   }
   function snapshot() {
@@ -190,7 +221,8 @@ export function createWorkoutStore({
       const storage = getStorage();
       requireLocalDiary(storage);
       revision = storage.getItem(STORAGE_KEY);
-      return { workouts: parseStoredWorkouts(revision), revision };
+      const workouts = parseStoredWorkouts(revision);
+      return { workouts, revision, ...limitStatus(localUsage(workouts, revision)) };
     } catch (error) {
       throw new DiaryReadError(error, revision);
     }
@@ -201,7 +233,7 @@ export function createWorkoutStore({
       const result = await commitWorkouts(getStorage(), change, getLocks(), options);
       if (change.type === 'trash') return result;
       const { workouts, raw, previous } = result;
-      return { workouts, revision: raw, previous };
+      return { workouts, revision: raw, previous, ...limitStatus(localUsage(workouts, raw)) };
     } catch (error) {
       if (error.name === 'SecurityError' || error.name === 'NotAllowedError') {
         throw new Error('Браузер запретил безопасную запись дневника. Изменения не сохранены. Проверьте разрешения сайта.', { cause: error });

@@ -781,11 +781,28 @@ test('the shared file limit is inclusive and oversized files are rejected before
   assert.deepEqual(ui.writes, []);
 });
 
+test('an oversized readable diary offers an exact emergency download without enabling replacement', async t => {
+  const originalSize = Object.getOwnPropertyDescriptor(Blob.prototype, 'size').get;
+  t.mock.getter(Blob.prototype, 'size', function () {
+    return originalSize.call(this) >= Buffer.byteLength(valid) ? MAX_BACKUP_MIB * 1024 * 1024 + 1 : originalSize.call(this);
+  });
+  const ui = await openSettings(t, valid);
+  assert.match(ui.html(), /Аварийный экспорт/);
+  await ui.click('export-raw');
+  assert.equal(await ui.downloads[0].blob.text(), valid);
+  await ui.preview(emptyCopy());
+  ui.consent(true);
+  await ui.confirm();
+  assert.match(ui.select('#import-confirm-error').textContent, /после форматирования превышает/);
+  assert.equal(ui.storage.raw, valid);
+  assert.deepEqual(ui.writes, []);
+});
+
 test('an oversized formatted backup is neither downloaded nor committed on import', async t => {
   const ui = await openSettings(t, valid);
   const entries = Array.from({ length: 2000 }, (_, i) => ({ ...workout, id: 'swim-' + i, comment: 'x'.repeat(2000) }));
   await ui.preview(new Blob([backupJSON(entries, { compact: true })]));
-  // Simulate the formatted file exceeding the limit without allocating a 32 MiB fixture.
+  // Simulate the formatted file exceeding the limit without allocating a 64 MiB fixture.
   t.mock.getter(Blob.prototype, 'size', () => MAX_BACKUP_MIB * 1024 * 1024 + 1);
   await ui.confirm();
   assert.match(ui.select('#import-confirm-error').textContent, /после форматирования превышает/);

@@ -42,6 +42,20 @@ function fixture(raw = null) {
   return { storage, events, open };
 }
 
+test('a readable local diary above the count limit stays available for emergency export and cannot be replaced', async () => {
+  const entry = workout('original');
+  const raw = backupJSON(Array.from({ length: 10001 }, (_, i) => ({ ...entry, id: 'entry-' + i })), { compact: true });
+  const { open, storage } = fixture(raw);
+  const store = open();
+  const current = await store.getAll();
+  assert.equal(current.oversized, true);
+  assert.equal(current.workouts.length, 10001);
+  assert.equal(await (await store.getRecoveryBackup()).text(), raw);
+  await assert.rejects(store.replaceAll([], raw), /10 000/);
+  assert.equal(storage.writes, 0);
+  assert.equal(storage.raw, raw);
+});
+
 test('async store keeps both concurrent additions, protects stale edits and returns the transaction history', async () => {
   const { open, storage } = fixture();
   const first = open(), second = open();

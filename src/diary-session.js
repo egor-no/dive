@@ -8,6 +8,7 @@ export function createDiarySession(store, onRefresh) {
   let storageError = '';
   let storageRevision;
   let canRecover = false;
+  let warning = '', oversized = false;
   let readSequence = 0;
 
   async function refreshDiary({ initial = false, backup = false } = {}) {
@@ -25,6 +26,8 @@ export function createDiarySession(store, onRefresh) {
     if (!initial && failed === Boolean(storageError) && current.revision === storageRevision) return current.blob;
     storageRevision = current.revision;
     canRecover = failed && current.canRecover;
+    warning = current.warning ?? '';
+    oversized = Boolean(current.oversized);
     if (failed) {
       storageError = initial
         ? 'Не удалось прочитать сохранённый дневник. Исходные данные не изменены. Откройте «Данные» для восстановления.'
@@ -55,6 +58,8 @@ export function createDiarySession(store, onRefresh) {
       ++readSequence;
       workouts = saved.workouts;
       storageRevision = saved.revision;
+      warning = saved.warning ?? '';
+      oversized = Boolean(saved.oversized);
       storageError = '';
       canRecover = false;
       return saved.previous;
@@ -73,6 +78,8 @@ export function createDiarySession(store, onRefresh) {
     get readOnlyMessage() { return !example && !storageError && store.readOnlyMessage; },
     get revision() { return storageRevision; },
     get canRecover() { return canRecover; },
+    get warning() { return example ? '' : warning; },
+    get oversized() { return !example && oversized; },
     start() {
       store.subscribe(() => refreshDiary());
       return refreshDiary({ initial: true });

@@ -1,8 +1,10 @@
+import { byteLength, checkBackupSize, checkWorkoutCount } from './storage-limits.js';
+export { MAX_WORKOUTS } from './storage-limits.js';
+
 export const STYLES = {
   freestyle: 'Кроль', breaststroke: 'Брасс', backstroke: 'На спине',
   butterfly: 'Баттерфляй', medley: 'Комплекс', mixed: 'Разные стили',
 };
-export const MAX_WORKOUTS = 10000;
 const DAY = 86400000;
 export const dateKey = (date = new Date()) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 export const dayNumber = value => Date.parse(`${value}T00:00:00Z`) / DAY;
@@ -296,11 +298,12 @@ export function validateStoredWorkout(input, today, previous) {
   return workout;
 }
 
-export function parseBackup(value, today = dateKey()) {
+export function parseBackup(value, today = dateKey(), { existing = false } = {}) {
+  if (!existing) checkBackupSize(byteLength(value));
   let data;
   try { data = JSON.parse(value); } catch { throw new Error('Не удалось прочитать JSON. Выберите файл резервной копии.'); }
   if (!data || ![1, 2, 3, 4].includes(data.version) || !Array.isArray(data.workouts)) throw new Error('Неподдерживаемый формат. Нужна резервная копия Нырка версии 1, 2, 3 или 4.');
-  if (data.workouts.length > MAX_WORKOUTS) throw new Error('В одном дневнике может быть не более 10 000 записей.');
+  if (!existing) checkWorkoutCount(data.workouts.length);
   const ids = new Set();
   return data.workouts.map((item, index) => {
     let workout;

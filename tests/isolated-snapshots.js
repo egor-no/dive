@@ -29,9 +29,14 @@ export function isolatedSnapshots() {
       const tx = { objectStore: () => store, abort() { tx.aborted = true; } };
       const store = {
         add(entry) {
-          const id = rows.length + 1;
+          const id = entry.id ?? (rows.at(-1)?.id ?? 0) + 1;
           rows.push({ ...entry, id });
+          rows.sort((a, b) => a.id - b.id);
           return { result: id };
+        },
+        delete(id) {
+          const index = rows.findIndex(row => row.id === id);
+          if (index >= 0) rows.splice(index, 1);
         },
         getAll() { return { result: [...rows] }; },
         get(id) {

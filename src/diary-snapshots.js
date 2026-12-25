@@ -1,8 +1,8 @@
+import { ARCHIVE_BYTES, MIB, SNAPSHOT_BYTES, SNAPSHOT_LIMIT } from './storage-limits.js';
+export { SNAPSHOT_BYTES, SNAPSHOT_LIMIT };
 // The archive shares the diary database so that both stores can commit together.
 export const DEFAULT_NAME = 'nyrok.workouts';
 const SCHEMA_VERSION = 4;
-export const SNAPSHOT_LIMIT = 5;
-export const SNAPSHOT_BYTES = 32 * 1024 * 1024;
 
 export function openDatabase(factory, name, probe = false) {
   return new Promise((resolve, reject) => {
@@ -74,14 +74,14 @@ async function digest({ createdAt, reason, count, source, data }) {
 
 export async function makeSnapshot(source, data, count, reason) {
   const bytes = encoder.encode(data).length;
-  if (bytes > SNAPSHOT_BYTES) throw new Error('Снимок превышает 32 МиБ. Дневник не изменён.');
+  if (bytes > SNAPSHOT_BYTES) throw new Error(`Снимок превышает ${SNAPSHOT_BYTES / MIB} МиБ. Дневник не изменён.`);
   const entry = { createdAt: new Date().toISOString(), reason, count, source, data, bytes };
   return { ...entry, checksum: await digest(entry) };
 }
 
 // No asynchronous digest work inside a live transaction. Recheck the exact
 // selected row, verify the new write, then evict the oldest entries by ID.
-export function appendSnapshot(tx, entry, selected, keepSelected = false) {
+export function appendSnapshot(tx, entry, selected, evicted) {
   const store = tx.objectStore('snapshots');
   if (selected) {
     const check = store.get(selected.id);
@@ -102,14 +102,18 @@ export function appendSnapshot(tx, entry, selected, keepSelected = false) {
     if (!count && (id !== added.result || JSON.stringify(value) !== JSON.stringify(entry))) return tx.abort();
     // A localStorage write may still fail after this transaction commits.
     // Reserve space for the source so a failed restore can always be retried.
-    if (keepSelected && selected) {
+    if (evicted && selected) {
       if (!count) { bytes = selected.bytes; count = 1; }
       if (id === selected.id) { item.continue(); return; }
     }
     bytes += encoder.encode(value.data).length;
-    if (++count > SNAPSHOT_LIMIT || bytes > SNAPSHOT_BYTES) item.delete();
+    if (++count > SNAPSHOT_LIMIT || bytes > ARCHIVE_BYTES) {
+      evicted?.push(item.value);
+      item.delete();
+    }
     item.continue();
   };
+  return added;
 }
 
 export function snapshotArchive({ name = DEFAULT_NAME, getFactory = () => globalThis.indexedDB } = {}) {
@@ -142,11 +146,18 @@ export function snapshotArchive({ name = DEFAULT_NAME, getFactory = () => global
       return row;
     },
     async save(entry, selected) {
-      if (selected && entry.bytes + selected.bytes > SNAPSHOT_BYTES) {
+      if (selected && entry.bytes + selected.bytes > ARCHIVE_BYTES) {
         throw new Error('Недостаточно места для сохранения обоих снимков. Дневник не изменён.');
       }
+      // localStorage commits separately. Retain displaced entries under the
+      // Web Lock until the caller knows whether the diary write succeeded.
+      const evicted = [];
       try {
-        await access('readwrite', (_, tx) => { appendSnapshot(tx, entry, selected, true); });
+        const id = await access('readwrite', (_, tx) => appendSnapshot(tx, entry, selected, evicted));
+        return () => access('readwrite', store => {
+          store.delete(id);
+          for (const previous of evicted) store.add(previous);
+        });
       } catch (cause) {
         throw new Error('Не удалось сохранить обязательный снимок. Дневник не изменён. Проверьте свободное место и доступ к хранилищу.', { cause });
       }

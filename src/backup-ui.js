@@ -1,6 +1,6 @@
 import { parseBackup, totalDistance } from './domain.js';
-import { checkBackupSize, MAX_BACKUP_MIB } from './storage.js';
-import { SNAPSHOT_LIMIT, SNAPSHOT_BYTES } from './diary-snapshots.js';
+import { measureDiary } from './storage.js';
+import { ARCHIVE_BYTES, MIB, MAX_BACKUP_MIB, SNAPSHOT_LIMIT, SNAPSHOT_BYTES, archiveWarning, checkBackupSize, diaryWarning } from './storage-limits.js';
 import { TRASH_DAYS } from './workout-trash.js';
 import { dateLabel, distanceLabel, esc, icon, number, plural, showError } from './ui.js';
 
@@ -37,9 +37,12 @@ export function createBackupUI({ store, diary, persist, modalRoot, openModal, cl
         ${diary.canRecover ? 'Перед заменой скачайте исходные данные для восстановления.' : 'Исходные данные недоступны для скачивания.'}</p>
         ${diary.canRecover ? `<button class="text-link" data-action="export-raw">${icon('download')}Скачать исходник</button>` : ''}`;
     }
+    if (diary.oversized) return `<p class="import-warning" role="alert">Дневник превышает лимит. Скачайте исходные данные перед сокращением записей. Эта копия может потребовать ручного восстановления. Полная замена временно недоступна.</p>
+      <button class="text-link" data-action="export-raw">${icon('download')}Аварийный экспорт</button>`;
     if (importing) return `<button class="text-link" data-action="export">${icon('download')}Скачать текущий дневник перед заменой</button>`;
     const count = `${diary.workouts.length} ${plural(diary.workouts.length, 'запись', 'записи', 'записей')}`;
-    return `<div class="settings-item"><div><h3>Экспорт дневника</h3><p>${count} · JSON${diary.demo ? ' · пример' : ''}</p></div><button class="button secondary small" data-action="export">${icon('download')}Скачать</button></div>`;
+    return `${diary.warning ? `<p class="import-warning">${esc(diary.warning)}</p>` : ''}
+      <div class="settings-item"><div><h3>Экспорт дневника</h3><p>${count} · JSON${diary.demo ? ' · пример' : ''}</p></div><button class="button secondary small" data-action="export">${icon('download')}Скачать</button></div>`;
   }
   function refreshBackupControls() {
     const controls = modalRoot.querySelector('[data-backup-controls]');
@@ -76,21 +79,22 @@ export function createBackupUI({ store, diary, persist, modalRoot, openModal, cl
         const expectedRevision = diary.revision;
         if (expectedRevision === undefined) throw new Error('Нет доступа к дневнику. Проверьте разрешения браузера и откройте приложение заново.');
         const pendingImport = parseBackup(await file.text(), getToday());
-        if (errorBox.isConnected) showImportPreview(pendingImport, expectedRevision);
+        if (errorBox.isConnected) showImportPreview(pendingImport, expectedRevision, null, file.size);
       } catch (error) { showError(errorBox, error); event.target.value = ''; }
     });
   }
 
   async function showSnapshots() {
     if (diary.demo) return;
-    openModal('Снимки дневника', `<p class="modal-subtitle">До ${SNAPSHOT_LIMIT} последних снимков общим объёмом до ${SNAPSHOT_BYTES / 1024 / 1024} МиБ. Очистка данных браузера удалит их вместе с дневником.</p>
+    openModal('Снимки дневника', `<p class="modal-subtitle">До ${SNAPSHOT_LIMIT} последних снимков по ${SNAPSHOT_BYTES / MIB} МиБ, всего до ${ARCHIVE_BYTES / MIB} МиБ. Очистка данных браузера удалит их вместе с дневником.</p>
       <div id="snapshot-list" aria-live="polite">Загрузка…</div>
       <p class="form-error" id="snapshot-error" role="alert" hidden></p>
       <div class="modal-actions"><button class="button secondary" data-action="settings">Назад</button></div>`);
     const list = modalRoot.querySelector('#snapshot-list');
     try {
       const rows = await store.listSnapshots();
-      list.innerHTML = rows.map(row => {
+      const warning = archiveWarning(rows);
+      list.innerHTML = (warning ? `<p class="import-warning" role="status">${esc(warning)}</p>` : '') + rows.map(row => {
         const date = new Date(row.createdAt).toLocaleString('ru-RU');
         const count = row.count === null ? 'Повреждённый исходник' : `${number(row.count)} ${plural(row.count, 'тренировка', 'тренировки', 'тренировок')}`;
         return `<div class="settings-item"><div><h3>${esc(date)}</h3><p>${row.reason === 'restore' ? 'Перед восстановлением' : 'Перед импортом'} · ${esc(count)}</p></div>
@@ -110,7 +114,9 @@ export function createBackupUI({ store, diary, persist, modalRoot, openModal, cl
     } catch (reason) { showError(error, reason); }
   }
 
-  function showImportPreview(pendingImport, expectedRevision, snapshot = null) {
+  function showImportPreview(pendingImport, expectedRevision, snapshot = null, fileBytes = 0) {
+    const usage = measureDiary(pendingImport);
+    const warning = diaryWarning({ ...usage, backup: Math.max(usage.backup, fileBytes) });
     const empty = pendingImport.length === 0;
     const confirmEmpty = empty && (diary.storageError || diary.workouts.length > 0 || diary.revision !== expectedRevision);
     openModal('Восстановить дневник?', `<p class="import-warning"><strong>${snapshot ? 'Восстановление' : 'Импорт'} полностью заменит текущий дневник.</strong> В нём останутся только тренировки из ${snapshot ? 'снимка' : 'файла'}. Перед заменой сохраним снимок текущего дневника.</p>
@@ -118,6 +124,7 @@ export function createBackupUI({ store, diary, persist, modalRoot, openModal, cl
         <section><h3>Текущий дневник</h3><div id="import-current">${importSummary(diary.storageError ? null : diary.workouts)}</div></section>
         <section><h3>${snapshot ? 'Выбранный снимок' : 'Копия из файла'}</h3>${importSummary(pendingImport)}</section>
       </div>
+      ${warning ? `<p class="import-warning" role="status">${esc(warning)}</p>` : ''}
       <div data-backup-controls="import">${backupControls(true)}</div>
       ${empty ? `<div class="form-error import-empty" id="empty-import-warning" ${confirmEmpty ? '' : 'hidden'}><p><strong>Резервная копия пуста.</strong> При замене будут удалены все данные текущего дневника.</p>
         <label><input type="checkbox" id="confirm-empty-import" autocomplete="off">Я подтверждаю замену дневника пустой копией</label></div>` : ''}

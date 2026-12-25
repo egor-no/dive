@@ -1,5 +1,6 @@
-import { backupJSON, MAX_WORKOUTS, normalizeLegacyResultMode, parseBackup, validateStoredWorkout } from './domain.js';
-import { applyWorkoutChange, backupBlob, DiaryReadError, prepareDiaryWrite } from './storage.js';
+import { backupJSON, normalizeLegacyResultMode, parseBackup, validateStoredWorkout } from './domain.js';
+import { applyWorkoutChange, backupBlob, DiaryReadError, limitStatus, measureDiary, validateDiary } from './storage.js';
+import { checkDiaryLimits, diaryState, exceedsLimits } from './storage-limits.js';
 import { DEFAULT_NAME, openDatabase, appendSnapshot, makeSnapshot, snapshotArchive } from './diary-snapshots.js';
 import { addChecked, manageTrash, restoreInto, trashEntry } from './workout-trash.js';
 
@@ -49,12 +50,12 @@ function orderedRows(rows, state) {
 }
 
 function readLegacyRow(row, version) {
-  return parseBackup(JSON.stringify({ version, workouts: [row] }))[0];
+  return parseBackup(JSON.stringify({ version, workouts: [row] }), undefined, { existing: true })[0];
 }
 
 function snapshot(rows, state) {
   try {
-    if (rows.length > MAX_WORKOUTS || (state !== undefined && (typeof state?.revision !== 'string' || !state.revision))) {
+    if (state !== undefined && (typeof state?.revision !== 'string' || !state.revision)) {
       throw new Error('Некорректные данные дневника.');
     }
     const legacy = new Set(state?.legacyIds);
@@ -72,24 +73,21 @@ function snapshot(rows, state) {
   }
 }
 
-function decodeSnapshot(entry) {
+function decodeSnapshot(entry, migrationId) {
   let state, rows;
   if (entry.source === 'local') {
     const source = JSON.parse(entry.data);
     parseBackup(entry.data);
     rows = source.workouts;
-    const order = rows.map(row => row.id);
-    state = { order, revision: 'preview', migrationId: 'local' };
-    if (source.version < 3) {
-      state.legacyVersion = source.version;
-      state.legacyIds = order;
-    }
+    state = diaryState(rows, migrationId ?? null, source.version);
   } else {
     ({ state, rows } = JSON.parse(entry.data));
   }
   const { workouts } = snapshot(rows, state);
   if (workouts.length !== entry.count) throw new Error('Количество записей в снимке не совпадает.');
-  backupBlob(workouts);
+  const restored = diaryState(workouts, migrationId ?? state?.migrationId ?? null);
+  if (state?.legacyIds) Object.assign(restored, { legacyVersion: state.legacyVersion, legacyIds: state.legacyIds });
+  checkDiaryLimits(measureDiary(workouts, rows, restored));
   return { workouts, rows: orderedRows(rows, state), state };
 }
 
@@ -98,7 +96,7 @@ function decodeSnapshot(entry) {
 export async function copyDiaryToEmptyDatabase({ name = DEFAULT_NAME, getFactory = () => globalThis.indexedDB },
   source, expected, migrationId, checkSource, markPending) {
   const original = JSON.stringify(source.workouts);
-  backupBlob(expected);
+  checkDiaryLimits(measureDiary(expected, source.workouts, diaryState(source.workouts, migrationId, source.version)));
   const expectedView = JSON.stringify(expected);
   const verify = (rows, state) => {
     checkSource();
@@ -151,7 +149,12 @@ export function createIndexedDBWorkoutStore({ name = DEFAULT_NAME, getFactory = 
   }
 
   async function getAll() {
-    try { return await run('readonly', snapshot); }
+    try {
+      return await run('readonly', (rows, state) => {
+        const current = snapshot(rows, state);
+        return { ...current, ...limitStatus(measureDiary(current.workouts, rows, state)) };
+      });
+    }
     catch (error) {
       if (error instanceof DiaryReadError) throw error;
       throw new DiaryReadError(error);
@@ -183,6 +186,8 @@ export function createIndexedDBWorkoutStore({ name = DEFAULT_NAME, getFactory = 
           return { data: JSON.stringify({ state, rows }), count };
         });
         protection = await makeSnapshot('indexeddb', original.data, original.count, change.selected ? 'restore' : 'import');
+        // Run the actual restore decoder before allowing the destructive transaction.
+        if (original.count !== null) decodeSnapshot(protection, migrationId);
       }
       saved = await run('readwrite', (rows, state, records, meta, selected) => {
         let current;
@@ -196,8 +201,8 @@ export function createIndexedDBWorkoutStore({ name = DEFAULT_NAME, getFactory = 
         }
         const next = replacing ? change.workouts : restoring ? restoreInto(current.workouts, selected)
           : applyWorkoutChange(current.workouts, change);
-        const { workouts } = prepareDiaryWrite(next);
-        if (state?.migrationId) backupBlob(workouts);
+        const reducing = deleting || Boolean(change.before);
+        const workouts = validateDiary(next, reducing);
         const revision = crypto.randomUUID();
         if (replacing) {
           appendSnapshot(records.transaction, protection, change.selected);
@@ -233,8 +238,18 @@ export function createIndexedDBWorkoutStore({ name = DEFAULT_NAME, getFactory = 
           updated.legacyVersion = selected.version;
           updated.legacyIds = [...(updated.legacyIds ?? []), selected.workoutId];
         }
+        // Unchanged rows may still be stored in an older format. Size the exact
+        // records queued above, including the raw row coming back from trash.
+        let stored = change.original?.rows ?? workouts;
+        if (!replacing) {
+          const existing = new Map(rows.map(row => [row.id, row]));
+          if (restoring) existing.set(selected.workoutId, selected.workout);
+          stored = workouts.map(row => row.id === change.after?.id ? row : existing.get(row.id));
+        }
+        const usage = measureDiary(workouts, stored, updated);
+        checkDiaryLimits(usage, reducing && exceedsLimits(usage) ? measureDiary(current.workouts, rows, state) : null);
         meta.put(updated, 'diary');
-        return { workouts, revision, previous: replacing ? undefined : current.workouts };
+        return { workouts, revision, previous: replacing ? undefined : current.workouts, ...limitStatus(usage) };
       }, replacing ? 'snapshots' : (deleting || restoring) ? 'trash' : null, change.original && ((rows, state) => {
         if (JSON.stringify(orderedRows(rows, state)) !== JSON.stringify(change.original.rows) ||
             JSON.stringify(snapshot(rows, state).workouts) !== JSON.stringify(change.workouts)) {
@@ -280,12 +295,12 @@ export function createIndexedDBWorkoutStore({ name = DEFAULT_NAME, getFactory = 
     listSnapshots: archive.listSnapshots,
     async previewSnapshot(id) {
       const entry = await archive.read(id);
-      return { workouts: decodeSnapshot(entry).workouts, checksum: entry.checksum };
+      return { workouts: decodeSnapshot(entry, migrationId).workouts, checksum: entry.checksum };
     },
     async restoreSnapshot(id, expectedRevision, checksum) {
       const selected = await archive.read(id);
       if (checksum !== undefined && checksum !== selected.checksum) throw new Error('Снимок изменился.');
-      const original = decodeSnapshot(selected);
+      const original = decodeSnapshot(selected, migrationId);
       return commit({ type: 'import', selected, original, workouts: original.workouts, expectedRevision });
     },
     async getSnapshotSource(id) {
