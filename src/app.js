@@ -541,7 +541,13 @@ function mountPaceTooltip(root = app) {
   if (!tooltip) return;
   const show = point => {
     hidePaceTooltip();
-    tooltip.innerHTML = `<span>${esc(point.dataset.paceDate)}</span><strong>${point.dataset.paceTime}</strong><span>Лучшее время · ${esc(point.dataset.paceLabel)}</span>`;
+    const date = document.createElement('span');
+    const time = document.createElement('strong');
+    const label = document.createElement('span');
+    date.textContent = point.dataset.paceDate;
+    time.textContent = point.dataset.paceTime;
+    label.textContent = 'Лучшее время · ' + point.dataset.paceLabel;
+    tooltip.replaceChildren(date, time, label);
     tooltip.hidden = false;
     point.setAttribute('aria-describedby', tooltip.id);
     const anchor = point.querySelector('.pace-dot').getBoundingClientRect();
@@ -578,8 +584,9 @@ function openModal(title, body, wide = false) {
   hidePaceTooltip();
   activeEditor?.dispose(); activeEditor = null;
   lastFocus = document.activeElement;
-  modalRoot.innerHTML = `<dialog class="modal ${wide ? 'wide' : ''}" aria-labelledby="modal-title"><div class="modal-heading"><h2 id="modal-title">${title}</h2><button class="icon-button" data-action="close-modal" aria-label="Закрыть окно">${icon('close')}</button></div>${body}</dialog>`;
+  modalRoot.innerHTML = `<dialog class="modal ${wide ? 'wide' : ''}" aria-labelledby="modal-title"><div class="modal-heading"><h2 id="modal-title"></h2><button class="icon-button" data-action="close-modal" aria-label="Закрыть окно">${icon('close')}</button></div>${body}</dialog>`;
   const dialog = modalRoot.querySelector('dialog');
+  dialog.querySelector('#modal-title').textContent = title;
   document.body.classList.add('modal-open');
   dialog.showModal();
   dialog.addEventListener('cancel', event => { event.preventDefault(); closeModal(); });
@@ -714,7 +721,7 @@ function showQuickResults(id, exerciseId, savedDraft = null) {
   const block = w?.blocks.find(b => b.exercises.some(e => e.id === exerciseId));
   const exercise = block?.exercises.find(e => e.id === exerciseId);
   if (!exercise) return toast('Упражнение уже удалено.');
-  openModal(`${exercise.distance} м${exercise.repeats > 1 ? ' × ' + exercise.repeats : ''} · ${STYLES[exercise.style]}`, `<p class="modal-subtitle">${esc(block.title)} · ${block.rounds} ${plural(block.rounds, 'проход', 'прохода', 'проходов')}${exercise.technique ? ' · ' + esc(exercise.technique) : ''}</p>
+  openModal(`${exercise.distance} м${exercise.repeats > 1 ? ' × ' + exercise.repeats : ''} · ${STYLES[exercise.style]}`, `<p class="modal-subtitle">${esc(block.title)} · ${esc(block.rounds)} ${plural(block.rounds, 'проход', 'прохода', 'проходов')}${exercise.technique ? ' · ' + esc(exercise.technique) : ''}</p>
     <form id="quick-results-form" novalidate>${resultsEditorHTML(exercise, block.rounds, true)}<div id="quick-error" class="form-error" role="alert" tabindex="-1" hidden></div>${discardHTML()}<div class="modal-actions"><button type="button" class="button secondary" data-action="close-modal">Отмена</button><button type="submit" class="button primary">Сохранить</button></div></form>`);
   const form = document.querySelector('#quick-results-form');
   const editor = mountResultsEditor(form.querySelector('.inline-results'), exercise, block.rounds,
@@ -738,7 +745,7 @@ function showDetail(id) {
   const w = diary.workouts.find(item => item.id === id);
   if (!w) return toast('Запись уже удалена.');
   const duration = totalDuration(w);
-  openModal(esc(w.title || 'Тренировка'), `
+  openModal(w.title || 'Тренировка', `
     <p class="modal-subtitle">${dateLabel(w.date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })} · ${exercisesOf(w).length} ${plural(exercisesOf(w).length, 'задание', 'задания', 'заданий')}</p>
     <div class="detail-grid"><div><span>Общая дистанция</span><strong>${distanceLabel(totalDistance(w))}</strong></div><div><span>Общая продолжительность</span><strong>${formatCentiseconds(w.durationCs)} <small>${duration === null ? '' : 'мин:сек'}</small></strong></div>${w.style ? `<div><span>Стиль исходной записи</span><strong>${STYLES[w.style]}</strong></div>` : ''}</div>
     ${exercisesOf(w).length ? exerciseList(w, recordMarkers([w]).get(w.id), true) : '<p class="records-empty">Тренировка без отдельных заданий.</p>'}

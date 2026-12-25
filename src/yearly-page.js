@@ -1,4 +1,5 @@
 import { dateKey, STYLES, formatCentiseconds } from './domain.js';
+import { esc } from './ui.js';
 import { STYLE_COLORS } from './workout-card.js';
 import { yearlyReport } from './yearly-summary.js';
 import { selectDistanceFact } from './distance-facts.js';
@@ -7,7 +8,7 @@ const number = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 }).form
 const exact = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 3 }).format;
 const plural = new Intl.PluralRules('ru-RU');
 const date = key => new Date(`${key}T12:00:00`).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' });
-const technique = value => value ? `<span>${value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')}</span>` : '';
+const technique = value => value ? `<span>${esc(value)}</span>` : '';
 
 function yearMetrics(data) {
   const change = (key, unit = '') => {

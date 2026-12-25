@@ -5,11 +5,11 @@ import { STYLE_COLORS, loadWorkoutCardLogo } from './workout-card.js';
 import { beyondPool } from './yearly-page.js';
 import { yearlyReport } from './yearly-summary.js';
 import { renderYearCard, yearCardPNG, YEAR_DESIGNS } from './yearly-card.js';
+import { esc as escapeHTML } from './ui.js';
 
 let selectedMonth = '';
 let refreshShare = null;
 const number = value => new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 }).format(value);
-const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
 
 function monthChange(value, unit = '', context = false) {
   if (value === undefined || value === null) return '';

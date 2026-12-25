@@ -11,11 +11,15 @@ import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const browser = process.env.NYROK_TEST_BROWSER;
-test('IndexedDB workout store', { skip: !browser && 'Set NYROK_TEST_BROWSER to run in an isolated browser' }, async t => {
+const isolated = { skip: !browser && 'Set NYROK_TEST_BROWSER to run in an isolated browser' };
+test('IndexedDB workout store', isolated, t => runBrowserCases(t, 'indexeddb-store'));
+test('Safe DOM rendering', isolated, t => runBrowserCases(t, 'safe-rendering'));
+
+async function runBrowserCases(t, suite) {
   const modules = new Map();
   for (const file of ['src/storage.js', 'src/domain.js', 'src/indexeddb-store.js', 'src/diary-migration.js', 'src/diary-snapshots.js',
     'src/storage-limits.js', 'src/diary-usage.js', 'src/workout-trash.js', 'src/statistics.js', 'src/favorites.js', 'src/achievements.js',
-    'src/monthly-summary.js', 'src/yearly-summary.js', 'src/report-summary.js', 'tests/indexeddb-store.browser.js',
+    'src/monthly-summary.js', 'src/yearly-summary.js', 'src/report-summary.js', `tests/${suite}.browser.js`,
     'src/app.js', 'src/editor.js', 'src/editor-drag.js', 'src/editor-move.js', 'src/favorites-ui.js',
     'src/diary-session.js', 'src/ui.js', 'src/backup-ui.js', 'src/draft-ui.js', 'src/trash-ui.js',
     'src/results-editor.js', 'src/workout-drafts.js', 'src/record-notifier.js', 'src/distance-facts.js',
@@ -29,7 +33,7 @@ test('IndexedDB workout store', { skip: !browser && 'Set NYROK_TEST_BROWSER to r
   const page = `<!doctype html><meta charset="utf-8"><img src="/wait"><script type="module">
     const results = [];
     try {
-      const { cases } = await import('/tests/indexeddb-store.browser.js');
+      const { cases } = await import('/tests/${suite}.browser.js');
       for (const [name, run] of Object.entries(cases)) {
         try { await run(); results.push({ name }); }
         catch (error) { results.push({ name, error: String(error.stack || error) }); }
@@ -80,4 +84,4 @@ test('IndexedDB workout store', { skip: !browser && 'Set NYROK_TEST_BROWSER to r
   const checks = JSON.parse(results);
   assert.ok(checks.length);
   for (const check of checks) await t.test(check.name, () => assert.ifError(check.error));
-});
+}

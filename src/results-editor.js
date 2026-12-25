@@ -1,6 +1,6 @@
 import { parseTime, formatCentiseconds, normalizeLegacyResultMode } from './domain.js';
+import { esc } from './ui.js';
 
-const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const PAGE_SIZE = 16;
 export const resultDraft = exercise => ({ mode: exercise.resultMode, entries: exercise.results.map(r => ({ id: r.id, round: r.round, repeat: r.repeat ?? null, value: formatCentiseconds(r.timeCs) })) });
 export const hasResultsBeyond = (draft, rounds, repeats = 1) => draft.mode !== 'best' && draft.entries.some(r => (r.round > rounds || (draft.mode === 'each' && r.repeat > repeats)) && r.value.trim());
@@ -77,7 +77,7 @@ export function resultsEditorHTML(exercise, rounds, open = false) {
   return `<details class="inline-results" data-single="${single}" ${open || single ? 'open' : ''}><summary>Время <span class="result-count">${esc(resultOverview(draft, rounds, repeats).label)}</span></summary><div class="results-body">
     <label class="result-mode-label" ${single || exercise.resultMode === 'rounds' ? 'hidden' : ''}>Записать <select name="result-mode">${modeOptions(exercise.resultMode)}</select></label>
     ${exercise.resultMode === 'rounds' ? '<p class="result-hint">Сохранено несколько времён по проходам. Они не объединены и доступны только для просмотра.</p>' : ''}
-    <div class="result-round-navigation" ${exercise.resultMode === 'each' && rounds > 1 ? '' : 'hidden'}><button type="button" class="icon-button" data-results-round="prev" aria-label="Предыдущий проход">←</button><label>Проход <input name="result-block-round" type="number" min="1" max="${rounds}" step="1" inputmode="numeric" value="1" aria-label="Номер прохода блока"></label><span>из ${rounds}</span><button type="button" class="icon-button" data-results-round="next" aria-label="Следующий проход">→</button></div>
+    <div class="result-round-navigation" ${exercise.resultMode === 'each' && rounds > 1 ? '' : 'hidden'}><button type="button" class="icon-button" data-results-round="prev" aria-label="Предыдущий проход">←</button><label>Проход <input name="result-block-round" type="number" min="1" max="${esc(rounds)}" step="1" inputmode="numeric" value="1" aria-label="Номер прохода блока"></label><span>из ${esc(rounds)}</span><button type="button" class="icon-button" data-results-round="next" aria-label="Следующий проход">→</button></div>
     <p class="result-change-error form-error" role="alert" hidden></p>
     <div class="result-grid"></div><div class="result-pages" hidden><button type="button" class="icon-button" data-results-page="prev" aria-label="Предыдущие результаты">←</button><span></span><button type="button" class="icon-button" data-results-page="next" aria-label="Следующие результаты">→</button></div>
     <p class="result-hint">Неизвестное время оставьте пустым. Например: 49.82 или 1:48.37.</p></div></details>`;

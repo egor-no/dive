@@ -19,6 +19,18 @@ const program = () => [
 const workout = blocks => ({ id: 'w', date: TODAY, createdAt: `${TODAY}T08:00:00Z`, title: 'Программа',
   comment: 'Хорошо', status: 'COMPLETED', distance: null, durationCs: null, style: '', blocks });
 
+test('editor escapes unvalidated draft counters in attributes and result navigation', () => {
+  const input = '1"><span data-dom-probe>&lt;</span>';
+  const escaped = '1&quot;&gt;&lt;span data-dom-probe&gt;&amp;lt;&lt;/span&gt;';
+  const draft = { blocks: [block('b', input, [exercise('e', { repeats: input })])] };
+  const html = editorHTML(workout([]), { draft });
+  assert.doesNotMatch(html, /<span data-dom-probe>/);
+  for (const name of ['data-rounds', 'data-repeats', 'max']) {
+    assert.ok(html.includes(`${name}="${escaped}"`), name);
+  }
+  assert.ok(html.includes(`<span>из ${escaped}</span>`));
+});
+
 test('only best/each are selectable and multiple legacy round times stay read-only without conversion', () => {
   const fresh = newBlock().exercises[0];
   assert.equal(fresh.resultMode, 'best');

@@ -4,8 +4,8 @@ import { moveProgramItem } from './editor-move.js';
 import { mountEditorDrag } from './editor-drag.js';
 import { favoriteDefaultName, withFavorite } from './favorites.js';
 import { openFavoriteName, openFavoriteLibrary } from './favorites-ui.js';
+import { esc } from './ui.js';
 
-const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const id = () => crypto.randomUUID();
 const valueTime = value => value === null ? '' : formatCentiseconds(value);
 const TECHNIQUE_PRESETS = ['Ногами с доской', 'Руками с колобашкой', 'В ластах', 'С лопатками'];
@@ -41,7 +41,7 @@ const dragHandle = type => `<button type="button" class="editor-drag-handle" dat
 const favoriteButton = (item, type) => `<button type="button" class="favorite-toggle" data-edit="${type}-favorite" aria-pressed="${item.favorite === true}" aria-label="${item.favorite === true ? 'Убрать из избранного' : 'Добавить в избранное'}" title="${item.favorite === true ? 'Убрать из избранного' : 'Добавить в избранное'}">${item.favorite === true ? '★' : '☆'}</button>`;
 const tools = type => `<div class="compact-tools"><button type="button" class="text-link exercise-duplicate-button" data-edit="${type}-duplicate" aria-label="Дублировать ${type === 'block' ? 'блок' : 'упражнение'}">Дублировать</button><button type="button" class="icon-button" data-edit="${type}-up" aria-label="${type === 'block' ? 'Блок' : 'Упражнение'} выше">↑</button><button type="button" class="icon-button" data-edit="${type}-down" aria-label="${type === 'block' ? 'Блок' : 'Упражнение'} ниже">↓</button><button type="button" class="icon-button" data-edit="${type}-remove" aria-label="Удалить ${type === 'block' ? 'блок' : 'упражнение'}">×</button></div>`;
 function exerciseHTML(e, rounds) {
-  return `<details class="exercise-editor compact-exercise" data-id="${esc(e.id)}" data-repeats="${e.repeats ?? 1}" ${e.distance === null ? 'open' : ''}><summary>${dragHandle('exercise')}<span class="exercise-caption"></span><span class="exercise-description-caption"></span><span class="exercise-result-caption"></span>${favoriteButton(e, 'exercise')}</summary><div class="editor-body">
+  return `<details class="exercise-editor compact-exercise" data-id="${esc(e.id)}" data-repeats="${esc(e.repeats ?? 1)}" ${e.distance === null ? 'open' : ''}><summary>${dragHandle('exercise')}<span class="exercise-caption"></span><span class="exercise-description-caption"></span><span class="exercise-result-caption"></span>${favoriteButton(e, 'exercise')}</summary><div class="editor-body">
     <div class="exercise-main-fields">${field('exercise-distance', 'Дистанция, м', e.distance ?? '', 'type="number" min="1" max="100000" step="1" inputmode="numeric"')}
     <label class="field exercise-style-field"><span>Стиль</span><select name="exercise-style">${Object.entries(STYLES).map(([k,v]) => `<option value="${k}" ${e.style === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
     ${field('exercise-repeats', 'Повторы', e.repeats ?? 1, 'type="number" min="1" step="1" inputmode="numeric"')}</div>
@@ -53,7 +53,7 @@ function exerciseHTML(e, rounds) {
     ${resultsEditorHTML(e, rounds)}${tools('exercise')}</div></details>`;
 }
 function blockHTML(b, index) {
-  return `<details class="block-editor compact-block" data-id="${esc(b.id)}" data-rounds="${b.rounds}" data-default-title="Блок ${index + 1}" open><summary>${dragHandle('block')}<span class="block-caption"></span>${favoriteButton(b, 'block')}</summary><div class="editor-body">
+  return `<details class="block-editor compact-block" data-id="${esc(b.id)}" data-rounds="${esc(b.rounds)}" data-default-title="Блок ${index + 1}" open><summary>${dragHandle('block')}<span class="block-caption"></span>${favoriteButton(b, 'block')}</summary><div class="editor-body">
     <div class="block-main-fields">${field('block-rounds', 'Проходы блока', b.rounds, 'type="number" min="1" step="1" inputmode="numeric"')}
     <div class="between-rest" ${b.rounds > 1 ? '' : 'hidden'}>${timeField('block-between', 'Отдых между проходами', b.restBetweenCs)}</div></div>
     <div class="block-exercises">${b.exercises.map(e => exerciseHTML(e, b.rounds)).join('')}</div>

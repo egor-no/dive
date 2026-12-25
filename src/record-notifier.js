@@ -1,6 +1,6 @@
 import { STYLES, formatCentiseconds } from './domain.js';
+import { esc } from './ui.js';
 
-const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
 const seconds = value => `${Math.floor(value / 100).toLocaleString('ru-RU')},${String(value % 100).padStart(2, '0')} с`;
 const artwork = `<svg class="record-notice-art" viewBox="0 0 120 92" fill="none" aria-hidden="true">
   <circle cx="74" cy="43" r="34"/><circle cx="74" cy="43" r="25"/><circle cx="74" cy="43" r="16"/>

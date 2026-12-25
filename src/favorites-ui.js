@@ -1,7 +1,6 @@
 import { blockDistance } from './domain.js';
 import { favoriteDefaultName, favoriteLibrary } from './favorites.js';
-
-const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+import { esc } from './ui.js';
 
 function favoriteDialog(title, body, onClose = () => {}) {
   const previousFocus = document.activeElement;
