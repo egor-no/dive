@@ -1071,6 +1071,125 @@ export const cases = {
     equal((await first.deleteWorkout(edited)).previous, [edited, b]);
     equal((await open().getAll()).workouts, [b]);
   },
+  async 'warm single writes use keyed reads and exact UTF-8 totals without a full diary read'() {
+    const { name, first } = fixture();
+    const entry = extendedWorkout();
+    await first.replaceAll([entry, b], null);
+    const verify = async expected => {
+      const totals = await raw(name, store => store.get('usage'), 'meta');
+      const state = await raw(name, store => store.get('diary'), 'meta');
+      const bytes = text => new TextEncoder().encode(text).length;
+      equal(totals.revision, state.revision);
+      equal(state.order, expected.map(item => item.id));
+      equal(totals.count, expected.length);
+      equal(totals.stored, bytes(JSON.stringify(expected)));
+      equal(totals.normalized, totals.stored);
+      equal(totals.backup, bytes(backupJSON(expected)));
+    };
+    const other = workout('extra');
+    const edited = { ...entry, title: 'Бассейн 🏊', comment: 'Линия\n"2"' };
+    let keyed = 0, full = 0;
+    await intercept('getAll', (table, read, ...args) => {
+      if (table.name === 'workouts') full++;
+      return read(...args);
+    }, () => intercept('get', (table, read, key) => {
+      if (table.name === 'workouts') keyed++;
+      return read(key);
+    }, async () => {
+      await first.saveWorkout(other);
+      await verify([entry, b, other]);
+      await first.saveWorkout(edited, entry);
+      await verify([edited, b, other]);
+      await first.deleteWorkout(b);
+      await verify([edited, other]);
+      const [deleted] = await first.listTrash();
+      await first.restoreWorkout(deleted.trashId);
+      await verify([edited, b, other]);
+    }));
+    equal(full, 0);
+    equal(keyed >= 4, true);
+    equal(parseBackup(await (await first.getBackup()).blob.text()), [edited, b, other]);
+  },
+  async 'usage mismatch rebuilds counters transactionally and a failed repair preserves the old revision'() {
+    const { first, name } = fixture();
+    const original = await first.saveWorkout(a);
+    const counters = await raw(name, store => store.get('usage'), 'meta');
+    const corrupt = { ...counters, stored: -100, backup: 1 };
+    await raw(name, store => store.put(corrupt, 'usage'), 'meta');
+    await intercept('put', (store, put, value, key) => {
+      if (store.name === 'meta' && key === 'usage') throw new DOMException('Full', 'QuotaExceededError');
+      return key === undefined ? put(value) : put(value, key);
+    }, () => rejects(first.saveWorkout(b), /недостаточно места/));
+    equal(await raw(name, store => store.get('usage'), 'meta'), corrupt);
+    equal(await first.getAll(), { workouts: [a], revision: original.revision });
+    let reads = 0;
+    await intercept('getAll', (store, read, ...args) => {
+      if (store.name === 'workouts') reads++;
+      return read(...args);
+    }, () => first.saveWorkout(b));
+    equal(reads, 1);
+    const actual = await raw(name, store => store.get('usage'), 'meta');
+    equal(actual.backup, new Blob([backupJSON([a, b])]).size);
+    equal(actual.stored, new Blob([JSON.stringify([a, b])]).size);
+    await raw(name, store => store.delete('usage'), 'meta');
+    await first.deleteWorkout(b);
+    const repaired = await raw(name, store => store.get('usage'), 'meta');
+    equal({ ...repaired, revision: original.revision }, counters);
+  },
+  async 'a stale verified view reloads before merging and never overwrites a concurrent edit'() {
+    const { first, second } = fixture();
+    await first.saveWorkout(a);
+    const loaded = await second.getAll();
+    loaded.workouts.length = 0;
+    const changed = { ...a, title: 'Из другой вкладки' };
+    await first.saveWorkout(changed, a);
+    const saved = await second.saveWorkout(b);
+    equal(saved.previous, [changed]);
+    equal(saved.workouts, [changed, b]);
+    await rejects(second.deleteWorkout(a), /изменена/);
+    equal((await first.getAll()).workouts, [changed, b]);
+  },
+  async 'aborted warm write never publishes its row or size delta, even on immediate retry'() {
+    const { first, name } = fixture();
+    await first.saveWorkout(a);
+    const prior = await raw(name, store => store.get('usage'), 'meta');
+    await intercept('put', (store, put, ...args) => {
+      const request = put(...args);
+      if (store.name === 'meta' && args[1] === 'usage') request.onsuccess = () => store.transaction.abort();
+      return request;
+    }, () => rejects(first.saveWorkout({ ...a, title: 'Отменено' }, a), /прервана/));
+    equal(await raw(name, store => store.get('usage'), 'meta'), prior);
+    const result = await first.saveWorkout(b);
+    equal(result.previous, [a]);
+    equal(result.workouts, [a, b]);
+    const counters = await raw(name, store => store.get('usage'), 'meta');
+    equal(counters.backup, (await first.getBackup()).blob.size);
+  },
+  async 'raw legacy rows and normalized export sizes remain exact through empty and mixed diaries'() {
+    const old = { id: 'old', date: a.date, createdAt: a.createdAt, type: 'timed',
+      distance: 100, duration: 108, style: 'freestyle', comment: 'Тест' };
+    const source = JSON.stringify({ version: 1, workouts: [old] });
+    const f = migrationFixture(source);
+    await f.migrate();
+    const store = f.open();
+    const [migrated] = (await store.getAll()).workouts;
+    async function verify(rawRows, normalized) {
+      const counters = await raw(f.name, table => table.get('usage'), 'meta');
+      equal(counters.stored, new Blob([JSON.stringify(rawRows)]).size);
+      equal(counters.normalized, new Blob([JSON.stringify(normalized)]).size);
+      equal(counters.backup, new Blob([backupJSON(normalized)]).size);
+    }
+    await store.deleteWorkout(migrated);
+    await verify([], []);
+    await store.restoreWorkout((await store.listTrash())[0].trashId);
+    await verify([old], [migrated]);
+    await store.saveWorkout(a);
+    await verify([old, a], [migrated, a]);
+    const edited = { ...migrated, comment: 'Проверка' };
+    await store.saveWorkout(edited, migrated);
+    await verify([edited, a], [edited, a]);
+    equal(parseBackup(await (await store.getBackup()).blob.text()), [edited, a]);
+  },
   async 'simultaneous inserts on different connections preserve both workouts'() {
     const { first, second } = fixture();
     const writes = await Promise.all([first.saveWorkout(a), second.saveWorkout(b)]);

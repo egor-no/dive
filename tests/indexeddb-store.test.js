@@ -14,7 +14,7 @@ const browser = process.env.NYROK_TEST_BROWSER;
 test('IndexedDB workout store', { skip: !browser && 'Set NYROK_TEST_BROWSER to run in an isolated browser' }, async t => {
   const modules = new Map();
   for (const file of ['src/storage.js', 'src/domain.js', 'src/indexeddb-store.js', 'src/diary-migration.js', 'src/diary-snapshots.js',
-    'src/storage-limits.js', 'src/workout-trash.js', 'src/statistics.js', 'src/favorites.js', 'src/achievements.js',
+    'src/storage-limits.js', 'src/diary-usage.js', 'src/workout-trash.js', 'src/statistics.js', 'src/favorites.js', 'src/achievements.js',
     'src/monthly-summary.js', 'src/yearly-summary.js', 'src/report-summary.js', 'tests/indexeddb-store.browser.js',
     'src/app.js', 'src/editor.js', 'src/editor-drag.js', 'src/editor-move.js', 'src/favorites-ui.js',
     'src/diary-session.js', 'src/ui.js', 'src/backup-ui.js', 'src/draft-ui.js', 'src/trash-ui.js',
