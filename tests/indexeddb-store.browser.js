@@ -301,6 +301,40 @@ export const cases = {
       equal(await store.list(), [saved]);
     }
   },
+  async 'historical edits in both stores keep IDs, results, favorites and the latest complexity baseline'() {
+    for (const migrated of [false, true]) {
+      const old = extendedWorkout();
+      old.blocks[0].rounds = 10003;
+      old.blocks[0].exercises[0].repeats = 1;
+      old.blocks[0].exercises[0].favoriteName = 'Ранее';
+      const f = migrationFixture(backupJSON([old, b]));
+      if (migrated) await f.migrate();
+      const store = f.open(), other = f.open();
+      const [before] = (await store.getAll()).workouts;
+      const edit = structuredClone(before);
+      edit.title = 'Правка';
+      edit.comment = 'После перерыва';
+      edit.blocks[0].rounds = 10001;
+      edit.blocks[0].favorite = false;
+      delete edit.blocks[0].favoriteName;
+      const exercise = edit.blocks[0].exercises[0];
+      exercise.favoriteName = 'Серия';
+      exercise.results[0].timeCs = 3722;
+      exercise.results.push({ id: 'another', round: 10000, repeat: 1, timeCs: 3711 });
+      await store.saveWorkout(edit, before);
+      const saved = await other.getAll();
+      equal(saved.workouts, [edit, b]);
+      await rejects(other.saveWorkout(before, edit), /превышен лимит выполнений/);
+      await rejects(other.saveWorkout({ ...edit, id: 'copy' }), /10 000 выполнений/);
+      equal(await store.getAll(), saved);
+      const reduced = structuredClone(edit);
+      reduced.blocks[0].rounds = 10000;
+      await other.saveWorkout(reduced, edit);
+      await rejects(store.saveWorkout({ ...edit, title: 'Старая версия' }, edit), /вкладке/);
+      await rejects(store.saveWorkout(edit, reduced), /10 000 выполнений/);
+      equal(parseBackup(await (await store.getBackup()).blob.text()), [reduced, b]);
+    }
+  },
   async 'reload restores unfinished fields and quick results, failed saves retain drafts and successful retries clean up'() {
     // Only the disposable profile served by indexeddb-store.test.js starts with an empty app namespace.
     equal(localStorage.getItem(STORAGE_KEY), null);
@@ -370,6 +404,31 @@ export const cases = {
       const original = JSON.parse(localStorage.getItem(STORAGE_KEY)).workouts[0];
       const result = original.blocks[0].exercises[0].results[0];
       equal([result.round, result.repeat, result.timeCs], [2, 1, 3871]);
+      // Continue this disposable profile with a pre-limit record. The following
+      // quick edit and the two migrated editors use this same historical source.
+      const historical = structuredClone(original);
+      historical.blocks[0].rounds = 10001;
+      historical.blocks[0].exercises[0].repeats = 1;
+      const source = backupJSON([historical]);
+      localStorage.setItem(STORAGE_KEY, source);
+      const previous = frame.contentDocument;
+      frame.contentWindow.location.reload();
+      await until(() => previous !== frame.contentDocument && find('.exercise-disclosure'), 'historical diary');
+      click('[data-action="detail"]'); click('[data-action="edit"]');
+      type('comment', 'Из старого черновика');
+      type('block-rounds', '10002');
+      click('#workout-form [type="submit"]');
+      await until(() => find('#form-error')?.textContent.includes('превышен лимит выполнений'), 'growth blocked');
+      equal(localStorage.getItem(STORAGE_KEY), source);
+      await until(async () => (await store.list())[0]?.state.blocks[0].rounds === 10002, 'rejected draft retained');
+      await resume();
+      equal(find('[name="comment"]').value, 'Из старого черновика');
+      equal(find('[name="block-rounds"]').value, '10002');
+      type('block-rounds', '10001');
+      click('#workout-form [type="submit"]');
+      await until(() => !find('#workout-form'), 'historical draft saved');
+      equal(await store.list(), []);
+      equal(JSON.parse(localStorage.getItem(STORAGE_KEY)).workouts, [{ ...historical, comment: 'Из старого черновика' }]);
       find('.exercise-disclosure').open = true;
       await until(() => find('[data-action="quick-results"]'), 'quick results');
       click('[data-action="quick-results"]'); click('[data-results-round="next"]');

@@ -1,6 +1,6 @@
-import { backupJSON, parseBackup, validateStoredWorkout } from './domain.js';
+import { backupJSON, parseBackup, totalDistance, validateStoredWorkout } from './domain.js';
 import { checkProgramComplexity } from './backup-validation.js';
-import { byteLength, checkBackupSize, checkDiaryLimits, checkWorkoutCount, diaryBytes, diaryState,
+import { byteLength, checkBackupSize, checkDiaryLimits, checkWorkoutCount, diaryBytes, diaryState, MAX_WORKOUTS,
   diaryWarning, exceedsLimits, SNAPSHOT_BYTES } from './storage-limits.js';
 export { checkBackupSize, MAX_BACKUP_MIB } from './storage-limits.js';
 import { existingMigration, makeSnapshot, snapshotArchive } from './diary-snapshots.js';
@@ -128,11 +128,11 @@ function writePrepared(storage, normalized, raw, expectedRaw) {
 
 // Apply only the submitted workout to the latest diary. The original comes from the open form.
 export function applyWorkoutChange(current, { before, after }) {
-  if (after) checkProgramComplexity(after);
   const id = before?.id ?? after.id;
   const actual = current.find(item => item.id === id);
   if (!before) {
     if (actual) throw new Error('В другой вкладке уже сохранена тренировка с таким идентификатором. Запись не заменена.');
+    checkProgramComplexity(after);
     return [...current, after];
   }
   if (JSON.stringify(actual) !== JSON.stringify(before)) {
@@ -141,7 +141,15 @@ export function applyWorkoutChange(current, { before, after }) {
       : 'Тренировка изменена или удалена в другой вкладке. Удаление отменено. Проверьте запись в дневнике.');
   }
   if (!after) return current.filter(item => item.id !== id);
+  if (after.id !== id) throw new Error('Нельзя изменить идентификатор тренировки.');
+  checkProgramComplexity(after, 4, actual);
   const edited = validateStoredWorkout(after, undefined, actual);
+  // Keep room for exact integer sums even at the diary limit. A historical
+  // outlier may be retained or shortened, but must not increase this risk.
+  const distance = totalDistance(edited);
+  if (distance > Math.floor(Number.MAX_SAFE_INTEGER / MAX_WORKOUTS) && distance > totalDistance(actual)) {
+    throw new Error('Нельзя увеличить дистанцию этой тренировки без риска потери точности итогов дневника.');
+  }
   return current.map(item => item.id === id ? edited : item);
 }
 

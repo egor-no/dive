@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { backupJSON, parseBackup, totalDistance } from '../src/domain.js';
+import { backupJSON, copyWorkout, parseBackup, totalDistance } from '../src/domain.js';
 import { applyWorkoutChange, parseStoredWorkouts } from '../src/storage.js';
 
 const result = { id: 'r', round: 1, repeat: 1, timeCs: 3871 };
@@ -118,4 +118,54 @@ test('old diary remains readable and reducible even when new programs would exce
   const [reduced] = applyWorkoutChange([old], { before: old, after: workout });
   assert.deepEqual(parseBackup(backupJSON([reduced])), [reduced]);
   assert.equal(old.blocks[0].rounds, 10001);
+});
+
+test('historical edits cannot trade one exceeded limit for another or grant a copy an exception', () => {
+  const results = Array.from({ length: 1026 }, (_, i) => ({ ...result, id: 'r' + i, repeat: i + 1 }));
+  const [old] = parseStoredWorkouts(raw({ blocks: [{ ...block, exercises: [{ ...exercise, repeats: 10003, results }] }] }));
+  const edit = (before, repeats, times) => applyWorkoutChange([before], { before, after: {
+    ...before, blocks: [{ ...block, exercises: [{ ...exercise, repeats, results: times }] }],
+  } })[0];
+  const less = edit(old, 10001, results.slice(0, 1025));
+  assert.equal(less.blocks[0].exercises[0].results.length, 1025);
+  assert.throws(() => edit(less, 10000, results), /превышен лимит результатов/);
+  assert.throws(() => edit(less, 10002, []), /превышен лимит выполнений/);
+  const within = edit(less, 10001, results.slice(0, 1024));
+  assert.throws(() => edit(within, 10000, results), /1 024 результатов/);
+  assert.throws(() => applyWorkoutChange([within], { after: copyWorkout(within) }), /10 000 выполнений/);
+  assert.throws(() => parseBackup(backupJSON([within])), /10 000 выполнений/);
+  assert.throws(() => edit(within, 10001, [{ ...result, timeCs: 0 }]), /Результат/);
+  assert.throws(() => edit(within, 10001, [{ ...result, id: block.id }]), /идентификатор/);
+  assert.throws(() => applyWorkoutChange([within], { before: old, after: old }), /вкладке/);
+});
+
+test('historical block and exercise limits are independent totals across the program', () => {
+  const blocks = Array.from({ length: 257 }, (_, i) => ({
+    ...block, id: 'b' + i, exercises: [0, 1].map(j => ({ ...exercise, id: 'e' + i + '_' + j, results: [] })),
+  }));
+  const [before] = parseStoredWorkouts(raw({ blocks }));
+  const edit = next => applyWorkoutChange([before], { before, after: { ...before, blocks: next } })[0];
+  assert.deepEqual(edit(blocks), before);
+  const split = structuredClone(blocks);
+  split.push({ ...block, exercises: [split[0].exercises.pop()] });
+  assert.throws(() => edit(split), /превышен лимит блоков/);
+  const added = structuredClone(blocks);
+  added[0].exercises.push(exercise);
+  assert.throws(() => edit(added), /превышен лимит упражнений/);
+  const reduced = edit(blocks.slice(1));
+  assert.deepEqual(parseBackup(backupJSON([reduced])), [reduced]);
+});
+
+test('historical execution exceptions cannot increase unsafe distances or bypass integer checks', () => {
+  const huge = { ...block, rounds: 1_000_000_000_000 };
+  const [before] = parseStoredWorkouts(raw({ blocks: [huge] }));
+  const edit = changes => applyWorkoutChange([before], { before, after: { ...before,
+    blocks: [{ ...huge, exercises: [{ ...exercise, ...changes }] }],
+  } })[0];
+  assert.deepEqual(edit({}), before);
+  assert.equal(totalDistance(edit({ distance: 50 })), 50_000_000_000_000);
+  assert.throws(() => edit({ distance: 101 }), /точности/);
+  assert.throws(() => edit({ distance: 100000 }), /дистанция блока/);
+  assert.throws(() => edit({ repeats: 100000 }), /точного расчёта/);
+  assert.throws(() => edit({ repeats: 0.5 }), /целым числом/);
 });

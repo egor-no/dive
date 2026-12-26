@@ -84,34 +84,51 @@ const MAX_EXECUTIONS = 10_000;
 
 // Bound the whole workout, including combinations of small individual arrays.
 // Even 10 000 such workouts stay within exact integer distance and time sums.
-export function checkProgramComplexity(workout, version = 4) {
+export function checkProgramComplexity(workout, version = 4, original = null) {
   if (version === 1) return;
   const blocks = version === 2 ? workout?.exercises : workout?.blocks;
   if (!Array.isArray(blocks)) return;
-  if (blocks.length > MAX_BLOCKS) throw new Error('В тренировке допустимо до 256 блоков.');
   if (version === 2) {
+    if (blocks.length > MAX_BLOCKS) throw new Error('В тренировке допустимо до 256 блоков.');
     // Each legacy exercise becomes one single-swim block. Do not allow
     // array-to-string coercion in the old style lookup on external files.
     if (blocks.some(exercise => typeof exercise?.style !== 'string')) throw new Error('Выберите стиль плавания задания.');
     return;
   }
   if (Array.isArray(workout.legacy)) throw new Error('Некорректные сведения старой тренировки.');
+  // Only an edit can use an already verified, persisted record as its baseline.
+  const previous = original ? programCounts(original.blocks) : {};
+  programCounts(blocks, previous);
+}
+
+function programCounts(blocks, previous) {
+  function check(key, count, limit, label) {
+    if (!previous || count <= limit || count <= previous[key]) return;
+    if (previous[key] > limit) {
+      throw new Error(`В этой тренировке уже превышен лимит ${label}. Можно оставить прежнее количество (${previous[key]}) или уменьшить его.`);
+    }
+    const maximum = limit.toLocaleString('ru-RU').replace(/\s/g, ' ');
+    throw new Error(`В тренировке допустимо до ${maximum} ${label}.`);
+  }
+  check('blocks', blocks.length, MAX_BLOCKS, 'блоков');
   let exercises = 0, results = 0, executions = 0;
   for (const block of blocks) {
     if (!Array.isArray(block?.exercises)) continue;
     exercises += block.exercises.length;
-    if (exercises > MAX_EXERCISES) throw new Error('В тренировке допустимо до 512 упражнений.');
+    check('exercises', exercises, MAX_EXERCISES, 'упражнений');
     for (const exercise of block.exercises) {
       if (Array.isArray(exercise?.results)) results += exercise.results.length;
-      if (results > MAX_RESULTS) throw new Error('В тренировке допустимо до 1 024 результатов.');
+      check('results', results, MAX_RESULTS, 'результатов');
       const repeats = exercise?.repeats ?? 1;
       if (!Number.isSafeInteger(block.rounds) || block.rounds < 1 || !Number.isSafeInteger(repeats) || repeats < 1) {
         throw new Error('Число проходов и повторов должно быть положительным целым числом.');
       }
-      if (block.rounds > (MAX_EXECUTIONS - executions) / repeats) {
-        throw new Error('В тренировке допустимо до 10 000 выполнений с учётом проходов и повторов.');
+      if (block.rounds > (Number.MAX_SAFE_INTEGER - executions) / repeats) {
+        throw new Error('Слишком много выполнений для точного расчёта.');
       }
       executions += block.rounds * repeats;
+      check('executions', executions, MAX_EXECUTIONS, 'выполнений с учётом проходов и повторов');
     }
   }
+  return { blocks: blocks.length, exercises, results, executions };
 }
