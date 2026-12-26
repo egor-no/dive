@@ -340,16 +340,22 @@ export function formatTime(seconds) {
   return `${Math.floor(rounded / 60)}:${String(rounded % 60).padStart(2, '0')}`;
 }
 export const techniqueKey = value => value.trim().toLocaleLowerCase('ru-RU').replace(/ё/g, 'е').replace(/\s+/g, ' ');
-export const recordKey = swim => `${swim.distance}:${swim.style}${techniqueKey(swim.technique || '') ? ':' + techniqueKey(swim.technique) : ''}`;
+export function recordKey(swim) {
+  const technique = swim.technique && techniqueKey(swim.technique);
+  return `${swim.distance}:${swim.style}${technique ? ':' + technique : ''}`;
+}
 const swimOrder = (a, b) => chronological(a, b) || a.blockIndex - b.blockIndex || (a.round ?? 0) - (b.round ?? 0) || a.exerciseIndex - b.exerciseIndex || (a.repeat ?? 0) - (b.repeat ?? 0);
-export function timedResults(workouts) {
+export function timedResults(workouts, includeExercise = null) {
   return workouts.flatMap(w => w.blocks.flatMap((block, blockIndex) =>
-    block.exercises.flatMap((exercise, exerciseIndex) => exercise.results.map(result => ({
-      distance: exercise.distance, style: exercise.style, technique: exercise.technique,
-      timeCs: result.timeCs, round: result.round, repeat: result.repeat ?? null, resultId: result.id,
-      id: w.id, blockId: block.id, blockIndex, exerciseId: exercise.id, exerciseIndex,
-      date: w.date, createdAt: w.createdAt, title: w.title,
-    })))));
+    block.exercises.flatMap((exercise, exerciseIndex) => {
+      if (includeExercise && !includeExercise(exercise)) return [];
+      return exercise.results.map(result => ({
+        distance: exercise.distance, style: exercise.style, technique: exercise.technique,
+        timeCs: result.timeCs, round: result.round, repeat: result.repeat ?? null, resultId: result.id,
+        id: w.id, blockId: block.id, blockIndex, exerciseId: exercise.id, exerciseIndex,
+        date: w.date, createdAt: w.createdAt, title: w.title,
+      }));
+    })));
 }
 export function previousResult(workouts, workout, today = dateKey()) {
   return timedResults(workouts.filter(w => w.date <= today)).filter(item => recordKey(item) === recordKey(workout) && swimOrder(item, workout) < 0).sort((a, b) => swimOrder(b, a))[0] ?? null;
@@ -362,10 +368,11 @@ export function recordChange(result, previous) {
 }
 
 // Keep the original swim as the best. Only history and reports need every record event.
-function collectRecords(orderedResults, onRecord) {
+function collectRecords(orderedResults, onRecord, onResult) {
   const records = new Map();
   for (const result of orderedResults) {
     const key = recordKey(result);
+    onResult?.(result, key);
     const change = recordChange(result, records.get(key));
     if (!change) continue;
     records.set(key, result);
@@ -379,6 +386,36 @@ export function collectWorkoutRecords(workouts, today, onRecord) {
 export function personalBests(workouts, today = dateKey()) {
   const records = collectWorkoutRecords(workouts, today);
   return [...records.values()].sort((a, b) => a.distance - b.distance || a.style.localeCompare(b.style));
+}
+export function workoutComparisons(workouts, target, today = dateKey()) {
+  const previous = new Map(), records = new Set();
+  const exercises = exercisesOf(target).filter(e => e.results.length);
+  if (!exercises.length) return { previous, records };
+
+  const distances = new Set(exercises.map(e => e.distance));
+  const styles = new Set(exercises.map(e => e.style));
+  // Skip unrelated exercises before expanding their times. collectRecords
+  // still separates exact disciplines (including technique) via recordKey.
+  const ordered = timedResults(workouts.filter(w => w.date <= today),
+    e => distances.has(e.distance) && styles.has(e.style)).sort(swimOrder);
+  // The last swim can be slower than the record. Result IDs are unique
+  // within a workout, so only index comparisons for the selected workout.
+  const last = new Map();
+  const best = collectRecords(ordered, null, (swim, key) => {
+    if (swim.id === target.id) previous.set(swim.resultId, last.get(key) ?? null);
+    last.set(key, swim);
+  });
+  for (const swim of best.values()) {
+    if (swim.id === target.id) records.add(swim.exerciseId);
+  }
+  // Future entries can display the latest actual result but never update it.
+  if (target.date > today) {
+    for (const exercise of exercises) {
+      const prior = last.get(recordKey(exercise)) ?? null;
+      for (const result of exercise.results) previous.set(result.id, prior);
+    }
+  }
+  return { previous, records };
 }
 export function recordEvents(workouts, key, today = dateKey()) {
   const events = [];

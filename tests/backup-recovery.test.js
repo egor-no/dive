@@ -213,6 +213,32 @@ async function profileDiary(t) {
   return { session, calls };
 }
 
+test('workout details collect history once for 1024 results and skip it without times', async t => {
+  const results = Array.from({ length: 1024 }, (_, i) => ({ id: 'r' + i, round: 1, repeat: i + 1, timeCs: 4000 + i }));
+  const target = validateWorkout({ ...workout, id: 'timed', blocks: [{ id: 'b', title: 'Блок', rounds: 1, exercises: [{
+    id: 'e', distance: 50, style: 'freestyle', technique: '', description: '', repeats: 1024,
+    resultMode: 'each', results: results.reverse(),
+  }] }] });
+  const untimed = structuredClone(target);
+  untimed.id = 'untimed';
+  untimed.blocks[0].exercises[0].results = [];
+  const { session, calls } = await profileDiary(t);
+  const ui = await openSettings(t, backupJSON([target, untimed]));
+  await session.post('Profiler.takePreciseCoverage');
+  await ui.click('detail', target.id);
+  const { result } = await session.post('Profiler.takePreciseCoverage');
+  assert.equal(calls(result, 'domain.js', 'timedResults'), 1);
+  assert.equal(calls(result, 'domain.js', 'collectRecords'), 1);
+  assert.equal(calls(result, 'domain.js', 'previousResult'), 0);
+  assert.equal((ui.html().match(/Предыдущий:/g) ?? []).length, 1023);
+  assert.match(ui.html(), /Повтор 2 · 0:40\.01<p>Дольше на 0:00\.01\. Предыдущий: 0:40\.00/);
+  assert.equal((ui.html().match(/record-marker/g) ?? []).length, 1);
+  await ui.click('detail', untimed.id);
+  const empty = await session.post('Profiler.takePreciseCoverage');
+  assert.equal(calls(empty.result, 'domain.js', 'timedResults'), 0);
+  assert.doesNotMatch(ui.html(), /Предыдущий:|record-marker/);
+});
+
 // 25 March entries followed by 20 February entries. The record is on the second page.
 function pagedWorkouts() {
   return Array.from({ length: 45 }, (_, i) => validateWorkout({

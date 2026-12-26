@@ -1,8 +1,8 @@
 import {
   STYLES, dateKey, monthKey, validateWorkout, summary, sortedWorkouts, formatTime, formatTotalDistance,
-  pace, personalBests, previousResult, dayNumber,
+  pace, personalBests, workoutComparisons, dayNumber,
   recordKey, totalDistance, totalDuration,
-  exercisesOf, blockDistance, formatCentiseconds, timedResults, copyWorkout, templateWorkouts,
+  exercisesOf, blockDistance, formatCentiseconds, copyWorkout, templateWorkouts,
 } from './domain.js';
 import { statisticsData, dailyPaceSeries, createRecordPreview } from './statistics.js';
 import { achievementsData, achievementHistory, savedRecordNotices, savedWorkoutNotices } from './achievements.js';
@@ -712,8 +712,7 @@ function showForm(existing = null, initialDate = today, seed = null, savedDraft 
     id: crypto.randomUUID(), source: existing, seed: existing ? null : { ...w, blocks: [] },
   }, editor.getState);
 }
-function exerciseList(w, records, comparisons = false) {
-  const swims = comparisons ? timedResults([w]) : [];
+function exerciseList(w, records, comparisons = null) {
   return w.blocks.map(b => `<section class="program-block compact-program"><h3>${esc(b.title)} · ${b.rounds} ${plural(b.rounds, 'проход', 'прохода', 'проходов')} · ${blockDistance(b)} м</h3><div class="diary-exercises">${b.exercises.map(e => {
     const overview = resultOverview(resultDraft(e), b.rounds, e.repeats ?? 1);
     const repetitions = comparisons ? null : repetitionSummary(e);
@@ -722,8 +721,7 @@ function exerciseList(w, records, comparisons = false) {
     const slots = resultSlotCount(e.resultMode, b.rounds, e.repeats ?? 1);
     const countLabel = slots === 1 ? '' : `${overview.count} из ${slots} ${e.resultMode === 'rounds' && e.repeats > 1 ? 'лучших по проходам' : 'результатов'}`;
     const history = comparisons ? e.results.map(r => {
-      const swim = swims.find(s => s.resultId === r.id);
-      const previous = swim ? previousResult(diary.workouts, swim, today) : null;
+      const previous = comparisons.get(r.id);
       const delta = previous ? r.timeCs - previous.timeCs : null;
       return `<li>${r.round === null ? '' : `Проход ${r.round} · `}${r.repeat == null ? '' : `Повтор ${r.repeat} · `}${formatCentiseconds(r.timeCs)}${previous ? `<p>${delta < 0 ? 'Быстрее' : delta > 0 ? 'Дольше' : 'Без изменения'}${delta ? ' на ' + formatCentiseconds(Math.abs(delta)) : ''}. Предыдущий: ${formatCentiseconds(previous.timeCs)}.</p>` : ''}</li>`;
     }).join('') : '';
@@ -766,10 +764,11 @@ function showDetail(id) {
   const w = diary.workouts.find(item => item.id === id);
   if (!w) return toast('Запись уже удалена.');
   const duration = totalDuration(w);
+  const { records, previous } = workoutComparisons(diary.workouts, w, today);
   openModal(w.title || 'Тренировка', `
     <p class="modal-subtitle">${dateLabel(w.date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })} · ${exercisesOf(w).length} ${plural(exercisesOf(w).length, 'задание', 'задания', 'заданий')}</p>
     <div class="detail-grid"><div><span>Общая дистанция</span><strong>${distanceLabel(totalDistance(w))}</strong></div><div><span>Общая продолжительность</span><strong>${formatCentiseconds(w.durationCs)} <small>${duration === null ? '' : 'мин:сек'}</small></strong></div>${w.style ? `<div><span>Стиль исходной записи</span><strong>${STYLES[w.style]}</strong></div>` : ''}</div>
-    ${exercisesOf(w).length ? exerciseList(w, recordMarkers([w]).get(w.id), true) : '<p class="records-empty">Тренировка без отдельных заданий.</p>'}
+    ${exercisesOf(w).length ? exerciseList(w, records, previous) : '<p class="records-empty">Тренировка без отдельных заданий.</p>'}
     <div class="detail-comment"><span class="eyebrow">ОБЩИЙ КОММЕНТАРИЙ И САМОЧУВСТВИЕ</span><p>${w.comment ? esc(w.comment) : 'Комментария нет.'}</p></div>
     <button class="text-link" data-action="copy-template" data-id="${esc(w.id)}">${icon('plus')}Создать на основе этой тренировки</button>
     <div class="modal-actions between"><button class="button danger-quiet" data-action="delete" data-id="${esc(w.id)}">${icon('trash')}Удалить</button><button class="button secondary" data-action="edit" data-id="${esc(w.id)}">${icon('edit')}Редактировать</button></div>`);

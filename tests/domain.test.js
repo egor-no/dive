@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   validDate, dateKey, shiftDate, monthKey, validateWorkout, validateExercise,
   parseBackup, backupJSON, pace, formatTime, parseTime, formatCentiseconds, formatTotalDistance,
-  regularity, summary, personalBests, previousResult, recordKey, chronological, sortedWorkouts,
+  regularity, summary, personalBests, previousResult, workoutComparisons, recordKey, chronological, sortedWorkouts,
   monthlySeries, weeklySeries, paceSeries, createDemo, totalDistance, totalDuration,
   blockDistance, executionSequence, timedResults, migrateLegacyWorkout, migrateV2Workout,
   copyWorkout, templateWorkouts,
@@ -163,6 +163,36 @@ test('comparison follows round sequence, while ties preserve earlier result', ()
   assert.equal(personalBests([w])[0].resultId, 'a1');
   assert.equal(previousResult([w], history[2]).resultId, 'b1');
 });
+test('workout comparisons match individual predecessors and record owners across repeats, ties and future dates', () => {
+  const series = (id, technique, timeCs) => exercise({ id, technique, repeats: 2, resultMode: 'each',
+    results: [[2, 1, timeCs], [1, 2, timeCs + 1], [1, 1, timeCs]].map(([round, repeat, time]) =>
+      ({ ...result(time, round, id + '-' + round + '-' + repeat), repeat })) });
+  const entry = (id, createdAt, timeCs, date = '2026-10-01') => validateWorkout(training({
+    id, date, createdAt, blocks: [
+      block({ rounds: 2, exercises: [
+        series('one', '  Ёж   В ластах ', timeCs), series('two', 'еж в ластах', timeCs + 2),
+        series('plain', '', timeCs), { ...series('stroke', '', timeCs), style: 'backstroke' },
+        { ...series('short', '', timeCs), distance: 50 },
+      ] }),
+      block({ id: 'second', exercises: [exercise({ id: 'best', resultMode: 'best', results: [result(timeCs, null, 'final')] })] }),
+    ],
+  }), TODAY);
+  const entries = [
+    entry('future', '2026-11-01T00:00:00Z', 2000, '2026-11-01'),
+    entry('z', '2026-10-01T06:00:00Z', 4000),
+    entry('first', '2026-10-01T10:00:00+05:00', 4100),
+    entry('a', '2026-10-01T03:00:00-03:00', 4000),
+  ];
+  const best = personalBests(entries, TODAY);
+  for (const target of entries) {
+    const { previous, records } = workoutComparisons(entries, target, TODAY);
+    for (const swim of timedResults([target])) {
+      assert.deepEqual(previous.get(swim.resultId), previousResult(entries, swim, TODAY));
+    }
+    assert.deepEqual(records, new Set(best.filter(s => s.id === target.id).map(s => s.exerciseId)));
+  }
+});
+
 test('legacy PLANNED records contribute to every metric exactly like COMPLETED', () => {
   const w = { ...example(), status: 'PLANNED' };
   assert.equal(summary([w], TODAY).total, 1);
