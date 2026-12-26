@@ -1208,6 +1208,37 @@ export const cases = {
     const { workouts, revision } = edits.find(edit => edit.status === 'fulfilled').value;
     equal(await first.getAll(), { workouts, revision });
   },
+  async 'historical backup keeps all original rows when 10 001 executions prevent import'() {
+    const old = extendedWorkout();
+    old.blocks[0].rounds = 10001;
+    old.blocks[0].exercises[0].repeats = 1;
+    const entries = [old, b];
+    const f = migrationFixture(backupJSON(entries));
+    await f.migrate();
+    const store = f.open();
+    const before = await store.getAll();
+    await rejects(store.getBackup(), /Несовместимых тренировок — 1 из 2.*10 000 выполнений/);
+    const emergency = JSON.parse(await (await store.getRecoveryBackup()).text());
+    equal(emergency.workouts, entries);
+    equal(await store.getAll(), before);
+    await store.replaceAll([b], before.revision);
+    const file = await (await store.getBackup()).blob.text();
+    equal(parseBackup(file), [b]);
+  },
+  async 'historical backup preserves mixed v2 and v4 source records without conversion'() {
+    const old = { id: 'old', date: a.date, createdAt: a.createdAt, title: 'История', comment: '', extra: 'исходник',
+      exercises: Array.from({ length: 257 }, (_, i) => ({ id: 'swim-' + i, distance: 100,
+        style: 'freestyle', description: '', timed: true, result: 91, extra: i })) };
+    const f = migrationFixture(JSON.stringify({ version: 2, workouts: [old] }));
+    await f.migrate();
+    const store = f.open();
+    await store.saveWorkout(b);
+    await rejects(store.getBackup(), /256 блоков/);
+    const { state, rows } = JSON.parse(await (await store.getRecoveryBackup()).text());
+    equal(state.legacyIds, [old.id]);
+    equal(state.legacyVersion, 2);
+    equal(state.order.map(id => rows.find(row => row.id === id)), [old, b]);
+  },
   async 'backup reads current data and does not authorize replacement after another write'() {
     const { first, second } = fixture();
     const saved = await first.saveWorkout(a);

@@ -1,5 +1,5 @@
 import { parseBackup, totalDistance } from './domain.js';
-import { measureDiary } from './storage.js';
+import { BackupCompatibilityError, measureDiary } from './storage.js';
 import { ARCHIVE_BYTES, MIB, MAX_BACKUP_MIB, SNAPSHOT_LIMIT, SNAPSHOT_BYTES, archiveWarning, checkBackupSize, checkDiaryLimits, diaryWarning } from './storage-limits.js';
 import { TRASH_DAYS } from './workout-trash.js';
 import { dateLabel, distanceLabel, esc, icon, number, plural, showError } from './ui.js';
@@ -22,27 +22,31 @@ function importSummary(entries) {
     <strong>${unknown && unknown === entries.length ? 'Не указана' : distanceLabel(meters)}</strong>`;
 }
 
-function download(blob, name) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url; a.download = name; a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
+const backupNotice = 'В копии JSON данные тренировок не зашифрованы. Храните файл в безопасном месте.';
+const sourceNotice = 'Исходный файл может содержать незашифрованные данные тренировок. Храните его в безопасном месте.';
 
 export function createBackupUI({ store, diary, persist, modalRoot, openModal, closeModal, render, toast, getToday, resetFilters }) {
+  function download(blob, name, notice = sourceNotice) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = name; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast(notice);
+  }
+
   function backupControls(importing) {
     if (diary.storageError) {
       return `<p class="import-warning" role="alert">Не удалось прочитать существующий дневник. Обычный экспорт недоступен.
         ${importing ? 'При подтверждении импорта исходные данные будут заменены.' : ''}
-        ${diary.canRecover ? 'Перед заменой скачайте исходные данные для восстановления.' : 'Исходные данные недоступны для скачивания.'}</p>
+        ${diary.canRecover ? 'Перед заменой скачайте исходные данные для восстановления. ' + sourceNotice : 'Исходные данные недоступны для скачивания.'}</p>
         ${diary.canRecover ? `<button class="text-link" data-action="export-raw">${icon('download')}Скачать исходник</button>` : ''}`;
     }
-    if (diary.oversized) return `<p class="import-warning" role="alert">Дневник превышает лимит. Скачайте исходные данные перед сокращением записей. Эта копия может потребовать ручного восстановления. Полная замена временно недоступна.</p>
+    if (diary.oversized) return `<p class="import-warning" role="alert">Дневник превышает лимит. Скачайте исходные данные перед сокращением записей. Эта копия может потребовать ручного восстановления. Полная замена временно недоступна. ${sourceNotice}</p>
       <button class="text-link" data-action="export-raw">${icon('download')}Аварийный экспорт</button>`;
-    if (importing) return `<button class="text-link" data-action="export">${icon('download')}Скачать текущий дневник перед заменой</button>`;
+    if (importing) return `<button class="text-link" data-action="export">${icon('download')}Скачать текущий дневник перед заменой</button><p class="modal-subtitle">${backupNotice}</p>`;
     const count = `${diary.workouts.length} ${plural(diary.workouts.length, 'запись', 'записи', 'записей')}`;
     return `${diary.warning ? `<p class="import-warning">${esc(diary.warning)}</p>` : ''}
-      <div class="settings-item"><div><h3>Экспорт дневника</h3><p>${count} · JSON${diary.demo ? ' · пример' : ''}</p></div><button class="button secondary small" data-action="export">${icon('download')}Скачать</button></div>`;
+      <div class="settings-item"><div><h3>Экспорт дневника</h3><p>${count} · JSON${diary.demo ? ' · пример' : ''}</p><p>${backupNotice}</p></div><button class="button secondary small" data-action="export">${icon('download')}Скачать</button></div>`;
   }
   function refreshBackupControls() {
     const controls = modalRoot.querySelector('[data-backup-controls]');
@@ -61,7 +65,7 @@ export function createBackupUI({ store, diary, persist, modalRoot, openModal, cl
 
   function showSettings() {
     openModal('Ваши данные', `<p class="modal-subtitle">Личный дневник остаётся личным.</p>
-      <div class="privacy-note">${icon('shield')}<div><strong>На этом устройстве, в этом браузере</strong><p>Без аккаунта и облака. Очистка данных браузера удалит дневник. Время от времени сохраняйте резервную копию.</p></div></div>
+      <div class="privacy-note">${icon('shield')}<div><strong>Дневник хранится в этом браузере</strong><p>Без аккаунта и облака. При очистке данных браузера можно потерять дневник. Регулярно сохраняйте резервную копию.</p></div></div>
       <div data-backup-controls="settings">${backupControls(false)}</div>
       <div class="settings-item"><div><h3>Восстановление из файла</h3><p>JSON до ${MAX_BACKUP_MIB} МиБ. Перед заменой покажем состав копии.</p></div><button class="button secondary small" data-action="choose-import" ${diary.demo ? 'disabled' : ''}>${icon('upload')}Импорт</button><input id="import-file" type="file" accept=".json,application/json" hidden></div>
       <div id="import-error" class="form-error" role="alert" hidden></div>
@@ -98,7 +102,8 @@ export function createBackupUI({ store, diary, persist, modalRoot, openModal, cl
     try {
       const rows = await store.listSnapshots();
       const warning = archiveWarning(rows);
-      list.innerHTML = (warning ? `<p class="import-warning" role="status">${esc(warning)}</p>` : '') + rows.map(row => {
+      const notice = rows.some(row => row.count === null) ? `<p class="modal-subtitle">${sourceNotice}</p>` : '';
+      list.innerHTML = (warning ? `<p class="import-warning" role="status">${esc(warning)}</p>` : '') + notice + rows.map(row => {
         const date = new Date(row.createdAt).toLocaleString('ru-RU');
         const count = row.count === null ? 'Повреждённый исходник' : `${number(row.count)} ${plural(row.count, 'тренировка', 'тренировки', 'тренировок')}`;
         return `<div class="settings-item"><div><h3>${esc(date)}</h3><p>${row.reason === 'restore' ? 'Перед восстановлением' : 'Перед импортом'} · ${esc(count)}</p></div>
@@ -152,9 +157,17 @@ export function createBackupUI({ store, diary, persist, modalRoot, openModal, cl
       const example = diary.demo;
       const blob = await diary.getBackup();
       if (!blob) return toast('Не удалось прочитать дневник. Обычный экспорт недоступен.');
-      download(blob, `nyrok-${example ? 'example-' : ''}${getToday()}.json`);
-      toast('Резервная копия подготовлена');
+      download(blob, `nyrok-${example ? 'example-' : ''}${getToday()}.json`, backupNotice);
     } catch (error) {
+      if (error instanceof BackupCompatibilityError && !diary.demo) {
+        const controls = modalRoot.querySelector('[data-backup-controls]');
+        if (!controls) return;
+        controls.innerHTML = `<p class="import-warning" role="alert"><strong>Обычный экспорт остановлен.</strong>
+          ${esc(error.message)} Скачайте исходные данные. Для восстановления может потребоваться ручная обработка.
+          Не очищайте данные браузера и не заменяйте дневник. ${sourceNotice}</p>
+          <button class="text-link" data-action="export-raw">${icon('download')}Скачать аварийную копию</button>`;
+        return;
+      }
       showError(modalRoot.querySelector('#import-error, #import-confirm-error'), error);
     }
   }

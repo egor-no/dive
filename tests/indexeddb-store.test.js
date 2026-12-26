@@ -30,6 +30,7 @@ async function runBrowserCases(t, suite) {
     modules.set('/' + file, await readFile(new URL('../' + file, import.meta.url)));
   }
   const app = await readFile(new URL('../index.html', import.meta.url));
+  const caseFilter = JSON.stringify(process.env.NYROK_TEST_CASE || '').replaceAll('<', '\\u003c');
   // Hold the page load until the tests finish so --dump-dom exits by itself,
   // including on Windows where Edge may restart in another process.
   const page = `<!doctype html><meta charset="utf-8"><img src="/wait"><script type="module">
@@ -37,6 +38,7 @@ async function runBrowserCases(t, suite) {
     try {
       const { cases } = await import('/tests/${suite}.browser.js');
       for (const [name, run] of Object.entries(cases)) {
+        if (!name.includes(${caseFilter})) continue;
         try { await run(); results.push({ name }); }
         catch (error) { results.push({ name, error: String(error.stack || error) }); }
       }

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Session } from 'node:inspector/promises';
-import { backupJSON, validateWorkout } from '../src/domain.js';
+import { backupJSON, parseBackup, validateWorkout } from '../src/domain.js';
 import { checkBackupSize, MAX_BACKUP_MIB, MIGRATION_KEY, readWorkouts, STORAGE_KEY } from '../src/storage.js';
 import { diaryDisclosure } from './diary-disclosure.js';
 import { isolatedSnapshots } from './isolated-snapshots.js';
@@ -812,6 +812,7 @@ test('an oversized readable diary offers an exact emergency download without ena
   });
   const ui = await openSettings(t, valid);
   assert.match(ui.html(), /Аварийный экспорт/);
+  assert.match(ui.html(), /незашифрованные данные тренировок/);
   await ui.click('export-raw');
   assert.equal(await ui.downloads[0].blob.text(), valid);
   await ui.preview(emptyCopy());
@@ -868,6 +869,7 @@ test('damaged diary only offers the exact original and is replaced only after co
   await ui.preview();
   for (const html of [settings, ui.html()]) {
     assert.match(html, /Не удалось прочитать существующий дневник/);
+    assert.match(html, /незашифрованные данные тренировок/);
     assert.doesNotMatch(html, /data-action="export"|Скачать текущий дневник/);
     assert.match(html, /data-action="export-raw"/);
   }
@@ -875,6 +877,7 @@ test('damaged diary only offers the exact original and is replaced only after co
   assert.equal(ui.downloads.length, 0);
   await ui.click('export-raw');
   assert.match(ui.downloads[0].name, /^nyrok-recovery-/);
+  assert.match(ui.select('#toast').textContent, /незашифрованные данные тренировок/);
   assert.equal(await ui.downloads[0].blob.text(), damaged);
   assert.deepEqual(ui.writes, []);
   assert.equal(ui.storage.raw, damaged);
@@ -883,6 +886,13 @@ test('damaged diary only offers the exact original and is replaced only after co
   assert.deepEqual(JSON.parse(ui.storage.raw).workouts, JSON.parse(valid).workouts);
   ui.click('settings');
   assert.match(ui.html(), /data-action="export"/);
+  await ui.click('snapshots');
+  const list = ui.select('#snapshot-list').innerHTML;
+  assert.match(list, /незашифрованные данные тренировок/);
+  const id = list.match(/data-action="snapshot-source" data-id="(\d+)"/)[1];
+  await ui.click('snapshot-source', id);
+  assert.equal(await ui.downloads[1].blob.text(), damaged);
+  assert.equal(ui.writes.length, 1);
 });
 
 test('unreadable or missing source never produces a substitute download', async t => {
@@ -895,6 +905,75 @@ test('unreadable or missing source never produces a substitute download', async 
   await ui.click('export-raw');
   assert.deepEqual(ui.downloads, []);
   assert.deepEqual(ui.writes, []);
+});
+
+function historicalWorkout(rounds) {
+  return { ...workout, id: 'old', title: 'Серия', extra: { tags: ['вода'] }, blocks: [
+    { id: 'block', title: 'Блок', rounds, favorite: true, restAfterCs: 2000, exercises: [
+      { id: 'exercise', distance: 50, style: 'freestyle', technique: 'В ластах', description: '',
+        repeats: 1, resultMode: 'each', results: [
+          { id: 'time', round: rounds, repeat: 1, timeCs: 3871, extra: { lane: 3 } },
+        ] },
+    ] },
+  ] };
+}
+
+test('export stops at 10 001 executions and emergency download preserves the exact source without Web Locks', async t => {
+  const raw = '  ' + backupJSON([workout, historicalWorkout(10001)], { compact: true }) + '\n';
+  const ui = await openSettings(t, raw, { webLocks: false });
+  await ui.click('export');
+  assert.deepEqual(ui.downloads, []);
+  const warning = ui.select('[data-backup-controls]').innerHTML;
+  assert.match(warning, /Несовместимых тренировок — 1 из 2/);
+  assert.match(warning, /10 000 выполнений/);
+  assert.match(warning, /Не очищайте данные браузера/);
+  assert.match(warning, /незашифрованные данные/);
+  assert.match(warning, /data-action="export-raw"/);
+  await ui.click('export-raw');
+  assert.equal(ui.downloads.length, 1);
+  assert.match(ui.downloads[0].name, /^nyrok-recovery-/);
+  const source = await ui.downloads[0].blob.text();
+  assert.equal(source, raw);
+  assert.throws(() => parseBackup(source), /10 000 выполнений/);
+  assert.equal(ui.storage.raw, raw);
+  assert.deepEqual(ui.writes, []);
+});
+
+test('export from import preview diagnoses all incompatible records in the latest diary without replacing it', async t => {
+  const ui = await openSettings(t, valid);
+  await ui.preview();
+  const raw = backupJSON([workout, historicalWorkout(10001), { ...historicalWorkout(12000), id: 'also-old' },
+    { ...workout, id: 'extra', metadata: [{ prototype: 'источник' }] }]);
+  ui.storage.raw = raw;
+  await ui.click('export');
+  assert.deepEqual(ui.downloads, []);
+  const warning = ui.select('[data-backup-controls]').innerHTML;
+  assert.match(warning, /Несовместимых тренировок — 3 из 4/);
+  assert.equal(warning.match(/10 000 выполнений/g).length, 1);
+  assert.match(warning, /запрещённое имя поля/);
+  await ui.click('export-raw');
+  assert.equal(await ui.downloads[0].blob.text(), raw);
+  await ui.confirm();
+  assert.match(ui.select('#import-confirm-error').textContent, /изменился/);
+  assert.equal(ui.storage.raw, raw);
+  assert.deepEqual(ui.writes, []);
+});
+
+test('ordinary export at 10 000 executions downloads once and fully restores order, results and additional fields', async t => {
+  const ui = await openSettings(t, backupJSON([historicalWorkout(10000), workout]));
+  const expected = readWorkouts(ui.storage);
+  await ui.click('export');
+  assert.equal(ui.downloads.length, 1);
+  assert.match(ui.downloads[0].name, /^nyrok-\d/);
+  const file = ui.downloads[0].blob;
+  assert.deepEqual(JSON.parse(await file.text()).workouts, expected);
+  assert.deepEqual(parseBackup(await file.text()), expected);
+  assert.deepEqual(ui.writes, []);
+  await ui.changeStorage(valid);
+  await ui.preview(file);
+  await ui.confirm();
+  assert.equal(ui.writes.length, 1);
+  assert.deepEqual(readWorkouts(ui.storage), expected);
 });
 
 test('export before the storage event includes the latest edits and additions without Web Locks', async t => {
@@ -946,10 +1025,16 @@ test('export before the storage event refuses a stale backup if reading is denie
 
 test('normal export works and an open import preview loses its export action on a read error', async t => {
   const ui = await openSettings(t, valid);
+  const notice = /В копии JSON данные тренировок не зашифрованы. Храните файл в безопасном месте/;
+  assert.match(ui.html(), /Дневник хранится в этом браузере/);
+  assert.match(ui.html(), /При очистке данных браузера можно потерять дневник/);
+  assert.match(ui.html(), notice);
   await ui.click('export');
+  assert.match(ui.select('#toast').textContent, notice);
   assert.deepEqual(JSON.parse(await ui.downloads[0].blob.text()).workouts, JSON.parse(valid).workouts);
   await ui.preview();
   assert.match(ui.html(), /Скачать текущий дневник/);
+  assert.match(ui.html(), notice);
   const updated = await ui.changeStorage(damaged);
   assert.match(updated, /При подтверждении импорта/);
   assert.doesNotMatch(updated, /data-action="export"/);

@@ -389,6 +389,12 @@ export function createIndexedDBWorkoutStore({ name = DEFAULT_NAME, getFactory = 
               try { return readLegacyRow(row, state.legacyVersion); }
               catch { return row; } // Keep even unreadable source records for manual recovery.
             });
+            // A v4 conversion may discard original v1/v2 metadata. If the
+            // converted file cannot be imported, keep the exact snapshot instead.
+            try { return backupBlob(source); }
+            catch {
+              return new Blob([JSON.stringify({ state, rows })], { type: 'application/json;charset=utf-8' });
+            }
           }
           return new Blob([backupJSON(source)], { type: 'application/json;charset=utf-8' });
         });

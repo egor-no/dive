@@ -46,10 +46,38 @@ function localUsage(workouts, raw) {
   return measureDiary(workouts, source.workouts, diaryState(source.workouts, undefined, source.version));
 }
 
+export class BackupCompatibilityError extends Error {
+  constructor(workouts, cause) {
+    // The full importer stops at the first error. Diagnose individual records
+    // only on failure, retaining the v4 envelope for correct nesting limits.
+    const reasons = new Set();
+    let count = 0;
+    for (const workout of workouts) {
+      try { parseBackup(backupJSON([workout], { compact: true })); }
+      catch (error) {
+        count++;
+        reasons.add(error.message.replace(/^Запись 1: /, ''));
+      }
+    }
+    const detail = count
+      ? `Несовместимых тренировок — ${count} из ${workouts.length}. ${[...reasons].join(' ')}`
+      : `Ограничение относится ко всему файлу. ${cause.message}`;
+    super(`Восстановить дневник из этой копии обычным импортом не получится. ${detail}`, { cause });
+  }
+}
+
 export function backupBlob(workouts) {
   checkWorkoutCount(workouts.length);
-  const file = new Blob([backupJSON(workouts)], { type: 'application/json;charset=utf-8' });
+  const text = backupJSON(workouts);
+  const file = new Blob([text], { type: 'application/json;charset=utf-8' });
   checkBackupSize(file.size, 'Размер резервной копии после форматирования');
+  try {
+    // Use the external import rules, not the more permissive storage reader.
+    const restored = parseBackup(text);
+    checkDiaryLimits({ count: restored.length, active: diaryBytes(restored), backup: file.size });
+  } catch (error) {
+    throw new BackupCompatibilityError(workouts, error);
+  }
   return file;
 }
 
