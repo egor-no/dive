@@ -125,15 +125,35 @@ function regularityText(stats) {
     text: stats.average === null
       ? 'Начало положено. После второго дня в бассейне мы рассчитаем ваш привычный интервал.'
       : `В среднем вы возвращаетесь в бассейн каждые ${number(stats.average)} дн. Продолжайте так, как комфортно вам.`,
-    tag: 'Без спешки и давления', image: 'rhythm-today.webp', warm: false,
+    tag: 'Без спешки и давления', image: 'today', warm: false,
   };
   if (!stats.overdue) return null;
   return {
     title: 'Кажется, пора поплавать!',
     text: `Ваш привычный интервал — ${number(stats.average)} дн. Возможно, самое время запланировать встречу с водой.`,
-    tag: 'Вода подождёт вас', image: 'rhythm-due.webp', warm: true,
+    tag: 'Вода подождёт вас', image: 'due', warm: true,
   };
 }
+// Always request both illustrations on the first overview, even without a
+// reminder. Reuse the nodes across renders independently of HTTP caching.
+let rhythmImages;
+function mountRhythmArt(rhythm) {
+  if (!rhythmImages) {
+    rhythmImages = {};
+    for (const key of ['today', 'due']) {
+      const image = document.createElement('img');
+      image.className = 'journal-rhythm-art';
+      image.width = 1806;
+      image.height = 871;
+      image.alt = '';
+      image.setAttribute('aria-hidden', 'true');
+      image.src = `/src/rhythm-${key}.webp`;
+      rhythmImages[key] = image;
+    }
+  }
+  if (rhythm) app.querySelector('.journal-rhythm').append(rhythmImages[rhythm.image]);
+}
+
 function statCard(label, value, unit, caption, symbol, accent = false) {
   return `<article class="stat-card ${accent ? 'accent' : ''}"><div class="stat-label">${label}${icon(symbol)}</div><div class="stat-value">${value}<span>${unit}</span></div><p>${caption}</p></article>`;
 }
@@ -145,6 +165,7 @@ function render({ revealWorkoutId } = {}) {
   stopYearJourney?.();
   stopYearJourney = null;
   const stats = summary(diary.workouts, today);
+  const rhythm = view === 'dashboard' ? regularityText(stats) : null;
   const titles = { dashboard: ['МОЁ ПРОСТРАНСТВО', 'Хороший день для воды'], diary: ['МОЯ ИСТОРИЯ', 'Дневник тренировок'], stats: ['МОЙ ПРОГРЕСС', 'Каждый заплыв имеет значение'], achievements: ['МОЙ ПРОГРЕСС', 'Личные достижения'], month: ['МОЯ ИСТОРИЯ В ЦИФРАХ', 'Месяц в воде'], year: ['МОЯ ИСТОРИЯ В ЦИФРАХ', 'Год в воде'] };
   const isReport = view === 'month' || view === 'year';
   const activeNav = view === 'achievements' || isReport ? 'stats' : view;
@@ -167,10 +188,11 @@ function render({ revealWorkoutId } = {}) {
       ${legacyResultsNotice(diary.workouts)}
       ${activeNav !== view ? `<a class="text-link achievements-back" href="#stats">${icon('left')}К статистике</a>` : ''}
       ${view === 'dashboard' ? journalHeader() : `<header class="page-header"><div><p class="eyebrow">${titles[view][0]}</p><h1>${titles[view][1]}<span class="title-dot">.</span></h1><p class="header-date">${view === 'diary' ? 'Место для больших дистанций и маленьких побед.' : view === 'achievements' ? 'Ваши лучшие результаты за всю историю, по сегодняшний день.' : view === 'month' ? 'Соберите пройденный путь в одну историю.' : view === 'year' ? 'Ваши дистанции и личные рекорды за календарный год.' : 'Замечайте изменения, наслаждайтесь процессом.'}</p></div>${isReport ? '' : `<button class="button primary" data-action="add">${icon('plus')}<span>Добавить тренировку</span></button>`}</header>`}
-      ${view === 'dashboard' ? dashboard(stats) : view === 'diary' ? diaryPage(list.html) : view === 'achievements' ? achievements() : view === 'month' ? monthSummaryPage(diary.realWorkouts, Boolean(diary.storageError)) : view === 'year' ? yearSummaryPage(diary.realWorkouts, reportYear, today) : statistics()}
+      ${view === 'dashboard' ? dashboard(stats, rhythm) : view === 'diary' ? diaryPage(list.html) : view === 'achievements' ? achievements() : view === 'month' ? monthSummaryPage(diary.realWorkouts, Boolean(diary.storageError)) : view === 'year' ? yearSummaryPage(diary.realWorkouts, reportYear, today) : statistics()}
       <footer class="page-footer"><span>НЫРОК <span class="footer-dot">•</span> В своём ритме</span><span>${icon('shield')} Только вы и ваша история</span></footer>
     </main>
     <nav class="mobile-nav" aria-label="Мобильная навигация">${nav.map(([key, symbol, label]) => `<a href="#${key}" class="${activeNav === key ? 'active' : ''}" ${activeNav === key ? `aria-current="${view === key ? 'page' : 'location'}"` : ''}>${icon(symbol)}${label}</a>`).join('')}<button data-action="settings">${icon('settings')}Данные</button></nav>`;
+  if (view === 'dashboard') mountRhythmArt(rhythm);
   if (list) list.mount();
   if (view === 'stats') mountPaceTooltip();
   if (isReport) {
@@ -235,8 +257,7 @@ function reportAnnouncements() {
   </div>`;
 }
 
-function dashboard(stats) {
-  const rhythm = regularityText(stats);
+function dashboard(stats, rhythm) {
   const distance = formatTotalDistance(stats.monthDistance);
   const recent = sortedWorkouts(diary.workouts.filter(w => w.date <= today)).slice(0, 3);
   const markers = recordMarkers(recent);
@@ -259,7 +280,7 @@ function dashboard(stats) {
       <article class="journal-calendar"><div class="journal-section-heading"><h2>Дни в воде</h2>
         <span class="legend"><span>Меньше метров</span>${calendarBands.map(({ label }, index) => `<i class="distance-band-${index}" title="${label}" role="img" aria-label="${label}"></i>`).join('')}<span>Больше метров</span></span>
       </div>${calendar()}</article>
-      ${rhythm ? `<article class="journal-rhythm${rhythm.warm ? ' journal-rhythm--warm' : ''}"><div class="journal-rhythm-copy"><div class="journal-rhythm-heading"><span class="journal-label">Регулярность</span>${icon('wave')}</div><p class="journal-rhythm-tag">${rhythm.tag}</p><h2>${todayWorkout ? `<button type="button" class="journal-rhythm-link" data-action="detail" data-id="${esc(todayWorkout.id)}" aria-label="Открыть последнюю сегодняшнюю тренировку"><span>${rhythm.title}</span>${icon('arrow')}</button>` : rhythm.title}</h2><p class="journal-rhythm-text">${rhythm.text}</p>${todayWorkout ? shareWorkoutButton(todayWorkout.id) : ''}</div><img class="journal-rhythm-art" src="/src/${rhythm.image}" width="1806" height="871" alt="" aria-hidden="true"></article>` : ''}
+      ${rhythm ? `<article class="journal-rhythm${rhythm.warm ? ' journal-rhythm--warm' : ''}"><div class="journal-rhythm-copy"><div class="journal-rhythm-heading"><span class="journal-label">Регулярность</span>${icon('wave')}</div><p class="journal-rhythm-tag">${rhythm.tag}</p><h2>${todayWorkout ? `<button type="button" class="journal-rhythm-link" data-action="detail" data-id="${esc(todayWorkout.id)}" aria-label="Открыть последнюю сегодняшнюю тренировку"><span>${rhythm.title}</span>${icon('arrow')}</button>` : rhythm.title}</h2><p class="journal-rhythm-text">${rhythm.text}</p>${todayWorkout ? shareWorkoutButton(todayWorkout.id) : ''}</div></article>` : ''}
     </section>
     <section class="journal-recent" aria-labelledby="recent-heading"><div class="journal-section-heading"><h2 id="recent-heading">Последние тренировки</h2><a class="text-link" href="#diary">Весь дневник ${icon('arrow')}</a></div>${recent.length ? `<div class="recent-list">${recent.map(w => workoutRow(w, markers, true)).join('')}</div>` : emptyState('Здесь начинается ваша история', 'Запишите посещение бассейна — даже если не считали метры и минуты.', 'add', 'Записать первый заплыв')}</section>
     ${!diary.workouts.length && !diary.demo ? `<div class="demo-invite"><span>Хотите посмотреть, как оживает дневник?</span><button class="text-link" data-action="demo-on">Открыть пример ${icon('arrow')}</button></div>` : ''}`;

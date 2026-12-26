@@ -62,7 +62,13 @@ test('dashboard and diary keep future entries visible only in the calendar and d
   assert.deepEqual(personalBests(entries), timedResults([current]));
 
   // Exercise the actual HTML renderers with a read-only diary and no browser.
-  const app = {};
+  const images = [], visible = [];
+  const app = {
+    querySelector(selector) {
+      assert.equal(selector, '.journal-rhythm');
+      return { append: image => visible.push(image.src) };
+    },
+  };
   const modalRoot = { querySelector: () => null };
   let onToggle;
   const document = {
@@ -73,7 +79,11 @@ test('dashboard and diary keep future entries visible only in the calendar and d
         onToggle = listener;
       }
     },
-    createElement: () => ({ setAttribute() {}, addEventListener() {} }),
+    createElement(tag) {
+      const element = { setAttribute() {}, addEventListener() {} };
+      if (tag === 'img') images.push(element);
+      return element;
+    },
   };
   const location = { hash: '#dashboard' };
   let raw = backupJSON(entries);
@@ -85,6 +95,9 @@ test('dashboard and diary keep future entries visible only in the calendar and d
   }
   t.mock.method(globalThis, 'setInterval', () => 0);
   await import('../src/app.js?future-dashboard');
+  const pair = ['/src/rhythm-today.webp', '/src/rhythm-due.webp'];
+  assert.deepEqual(images.map(image => image.src), pair);
+  assert.deepEqual(visible, [pair[0]]);
   const recent = app.innerHTML.split('class="journal-recent"')[1];
   assert.deepEqual([...recent.matchAll(/data-action="detail" data-id="([^"]+)"/g)].map(match => match[1]),
     ['today', 'second', 'third']);
@@ -92,6 +105,7 @@ test('dashboard and diary keep future entries visible only in the calendar and d
 
   location.hash = '#diary';
   await import('../src/app.js?future-diary');
+  assert.equal(images.length, 2);
   const rows = app.innerHTML.split('class="diary-entry"').slice(1);
   assert.match(rows[0], /data-id="future"/);
   assert.doesNotMatch(rows[0], /0:35\.00/);
@@ -104,8 +118,17 @@ test('dashboard and diary keep future entries visible only in the calendar and d
   assert.equal(diaryDisclosure(rows[1], onToggle).toggle(true).match(/record-marker/g).length, 1);
 
   raw = backupJSON([future]);
+  images.length = visible.length = 0;
   location.hash = '#dashboard';
   await import('../src/app.js?future-only');
+  assert.deepEqual(images.map(image => image.src), pair);
+  assert.deepEqual(visible, []);
   assert.doesNotMatch(app.innerHTML, /class="recent-list"/);
   assert.match(app.innerHTML, /Здесь начинается ваша история/);
+
+  images.length = 0;
+  raw = backupJSON([swim('first', '2099-06-21', 5000), swim('last', '2099-06-23', 4500)]);
+  await import('../src/app.js?overdue-dashboard');
+  assert.deepEqual(images.map(image => image.src), pair);
+  assert.deepEqual(visible, [pair[1]]);
 });
