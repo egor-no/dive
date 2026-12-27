@@ -480,7 +480,7 @@ test('trash in settings restores a workout and requires confirmation for permane
   assert.match(list.innerHTML, /Корзина пуста/);
   await remove();
   await action('purge');
-  assert.match(ui.html(), /Удалить тренировку навсегда/);
+  assert.equal(ui.select('#modal-title').textContent, 'Удалить тренировку навсегда?');
   await ui.click('trash'); // Cancel.
   assert.match(list.innerHTML, /data-restore/);
   await action('purge');
@@ -489,7 +489,7 @@ test('trash in settings restores a workout and requires confirmation for permane
   await ui.changeStorage(valid);
   await remove();
   ui.select('#clear-trash').listeners.click();
-  assert.match(ui.html(), /Очистить корзину\?/);
+  assert.equal(ui.select('#modal-title').textContent, 'Очистить корзину?');
   await ui.click('trash');
   assert.match(list.innerHTML, /data-restore/);
   ui.select('#clear-trash').listeners.click();

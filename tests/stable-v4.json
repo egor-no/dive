@@ -1,0 +1,95 @@
+{
+  "version": 4,
+  "exportedAt": "2026-12-27T09:47:26.969Z",
+  "workouts": [
+    {
+      "id": "z",
+      "date": "2025-01-03",
+      "title": "A & B",
+      "status": "COMPLETED",
+      "blocks": [
+        {
+          "id": "b",
+          "title": "Set",
+          "rounds": 2,
+          "exercises": [
+            {
+              "id": "e",
+              "distance": 50,
+              "repeats": 2,
+              "style": "freestyle",
+              "technique": "Fins",
+              "description": "",
+              "plannedTimeCs": null,
+              "restAfterCs": null,
+              "resultMode": "each",
+              "results": [
+                {
+                  "id": "r2",
+                  "round": 2,
+                  "repeat": 2,
+                  "timeCs": 3845,
+                  "extra": {
+                    "split": 1900
+                  }
+                },
+                {
+                  "id": "r1",
+                  "round": 1,
+                  "repeat": 1,
+                  "timeCs": 3959
+                }
+              ]
+            },
+            {
+              "id": "a",
+              "distance": 100,
+              "repeats": 1,
+              "style": "backstroke",
+              "technique": "",
+              "description": "",
+              "plannedTimeCs": null,
+              "restAfterCs": null,
+              "resultMode": "best",
+              "results": [
+                {
+                  "id": "best",
+                  "round": null,
+                  "repeat": null,
+                  "timeCs": 9111
+                }
+              ]
+            }
+          ],
+          "restBetweenCs": null,
+          "restAfterCs": 1200,
+          "favorite": true,
+          "favoriteName": "Series"
+        }
+      ],
+      "distance": null,
+      "durationCs": null,
+      "style": "",
+      "comment": "pool",
+      "createdAt": "2025-01-03T11:30:00+03:00",
+      "extra": {
+        "lane": 3
+      }
+    },
+    {
+      "id": "a",
+      "date": "2025-01-03",
+      "title": "A & B",
+      "status": "COMPLETED",
+      "blocks": [],
+      "distance": 1250,
+      "durationCs": 180012,
+      "style": "",
+      "comment": "pool",
+      "createdAt": "2025-01-03T11:30:00+03:00",
+      "extra": {
+        "lane": 3
+      }
+    }
+  ]
+}

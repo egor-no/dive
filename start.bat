@@ -1,4 +1,6 @@
 @echo off
+setlocal
+set "PORT=4174"
 cd /d "%~dp0"
 where node >nul 2>nul
 if errorlevel 1 (
@@ -7,7 +9,7 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-echo Open http://localhost:4173 in your browser.
+echo Open http://localhost:%PORT% in your browser.
 echo Keep this window open. Press Ctrl+C to stop.
 node scripts/server.mjs
 if errorlevel 1 pause

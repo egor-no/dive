@@ -148,7 +148,7 @@ Start the local server:
 node scripts/server.mjs
 ```
 
-Open **http://localhost:4173** in your browser.
+Open **http://localhost:4174** in your browser.
 
 On Windows, you can also launch the application using `start.bat`.
 

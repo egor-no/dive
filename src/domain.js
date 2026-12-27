@@ -348,7 +348,7 @@ const swimOrder = (a, b) => chronological(a, b) || a.blockIndex - b.blockIndex |
 export function timedResults(workouts, includeExercise = null) {
   return workouts.flatMap(w => w.blocks.flatMap((block, blockIndex) =>
     block.exercises.flatMap((exercise, exerciseIndex) => {
-      if (includeExercise && !includeExercise(exercise)) return [];
+      if (typeof includeExercise === 'function' && !includeExercise(exercise)) return [];
       return exercise.results.map(result => ({
         distance: exercise.distance, style: exercise.style, technique: exercise.technique,
         timeCs: result.timeCs, round: result.round, repeat: result.repeat ?? null, resultId: result.id,

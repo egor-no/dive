@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { backupJSON, validateWorkout } from '../src/domain.js';
+import { readFile } from 'node:fs/promises';
+import { backupJSON, parseBackup, validateWorkout } from '../src/domain.js';
 import { createWorkoutStore, DiaryReadError, MIGRATION_KEY, STORAGE_KEY } from '../src/storage.js';
 import { isolatedSnapshots } from './isolated-snapshots.js';
 
@@ -41,6 +42,20 @@ function fixture(raw = null) {
   const open = () => createWorkoutStore({ getStorage: () => storage, getLocks: () => locks, getFactory: () => factory, events });
   return { storage, events, open };
 }
+
+test('stage 5 JSON v4 imports and exports unchanged apart from the export timestamp', async () => {
+  // Fixed synthetic export from stage 5. Never regenerate it from the current serializer.
+  const raw = await readFile(new URL('./stable-v4.json', import.meta.url), 'utf8');
+  const stable = JSON.parse(raw);
+  assert.equal(stable.version, 4);
+  const { open } = fixture();
+  const store = open();
+  await store.replaceAll(parseBackup(raw), (await store.getAll()).revision);
+  assert.deepEqual((await open().getAll()).workouts, stable.workouts);
+  const exported = JSON.parse(await (await open().getBackup()).blob.text());
+  assert.equal(new Date(exported.exportedAt).toISOString(), exported.exportedAt);
+  assert.deepEqual(exported, { ...stable, exportedAt: exported.exportedAt });
+});
 
 test('a readable local diary above the count limit stays available for emergency export and cannot be replaced', async () => {
   const entry = workout('original');
