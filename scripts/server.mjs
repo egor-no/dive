@@ -3,7 +3,8 @@ import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', process.argv.includes('--dist') ? 'dist' : '.');
+const production = process.argv.includes('--dist');
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', production ? 'dist' : '.');
 const port = Number(process.env.PORT || 4174);
 const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp', '.json': 'application/json; charset=utf-8', '.webmanifest': 'application/manifest+json; charset=utf-8' };
 export const securityHeaders = {
@@ -13,7 +14,7 @@ export const securityHeaders = {
     "style-src 'self'", "style-src-attr 'unsafe-inline'",
     "img-src 'self' data:", "connect-src 'none'", "object-src 'none'",
     "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
-    "worker-src 'none'", "manifest-src 'self'",
+    "worker-src 'self'", "manifest-src 'self'",
   ].join('; '),
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
@@ -26,7 +27,10 @@ export async function serve(request, response) {
   try {
     if (!['GET', 'HEAD'].includes(request.method)) { response.writeHead(405); response.end(); return; }
     const pathname = decodeURIComponent(new URL(request.url, 'http://localhost').pathname);
-    if (!['/', '/favicon.svg', '/manifest.webmanifest'].includes(pathname) && !pathname.startsWith('/src/')) throw new Error('Not found');
+    if (production && pathname === '/sw.js') {
+      // Only the worker needs fetch() for same-origin static files.
+      response.setHeader('Content-Security-Policy', securityHeaders['Content-Security-Policy'].replace("connect-src 'none'", "connect-src 'self'"));
+    } else if (!['/', '/favicon.svg', '/manifest.webmanifest'].includes(pathname) && !pathname.startsWith('/src/')) throw new Error('Not found');
     const file = path.resolve(root, pathname === '/' ? 'index.html' : `.${pathname}`);
     if (!file.startsWith(root + path.sep) || !(await stat(file)).isFile()) throw new Error('Not found');
     const content = await readFile(file);

@@ -22,7 +22,8 @@ test('protect application, assets, HEAD and errors without enabling HSTS on loca
     assert.equal(h.has('strict-transport-security'), false);
     const rules = h.get('content-security-policy').split('; ');
     for (const key of ['default-src', 'frame-ancestors', 'object-src', 'base-uri', 'form-action',
-      'connect-src', 'worker-src', 'script-src-attr']) assert.ok(rules.includes(key + " 'none'"), key);
+      'connect-src', 'script-src-attr']) assert.ok(rules.includes(key + " 'none'"), key);
+    assert.ok(rules.includes("worker-src 'self'"));
     assert.ok(rules.includes("manifest-src 'self'"));
     for (const rule of ["script-src 'self'", "style-src 'self'", "style-src-attr 'unsafe-inline'", "img-src 'self' data:"]) {
       assert.ok(rules.includes(rule), rule);
