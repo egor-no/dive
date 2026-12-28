@@ -2,19 +2,22 @@ import { ARCHIVE_BYTES, MIB, SNAPSHOT_BYTES, SNAPSHOT_LIMIT } from './storage-li
 export { SNAPSHOT_BYTES, SNAPSHOT_LIMIT };
 // The archive shares the diary database so that both stores can commit together.
 export const DEFAULT_NAME = 'nyrok.workouts';
-const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 4;
 
-export function openDatabase(factory, name, probe = false) {
+export function openDatabase(factory, name, probe = false, { existingOnly = false, createOnly = false } = {}) {
   return new Promise((resolve, reject) => {
     const request = probe ? factory.open(name) : factory.open(name, SCHEMA_VERSION);
-    let blocked = false, missing = false;
+    let blocked = false, missing = false, created = false;
     request.onupgradeneeded = event => {
-      if (probe) {
+      // Abort creation even if another tab deleted the database before open().
+      // Existing older schemas can still upgrade in the normal versioned open.
+      if (blocked || probe || (existingOnly && event.oldVersion === 0) || (createOnly && event.oldVersion !== 0)) {
         missing = true;
         request.transaction.abort();
         return;
       }
       if (event.oldVersion === 0) {
+        created = true;
         request.result.createObjectStore('workouts', { keyPath: 'id' });
         request.result.createObjectStore('meta');
       }
@@ -33,6 +36,16 @@ export function openDatabase(factory, name, probe = false) {
     request.onsuccess = () => {
       const db = request.result;
       if (blocked) return db.close();
+      if (createOnly && !created) {
+        db.close();
+        resolve(null);
+        return;
+      }
+      if (existingOnly && db.version > SCHEMA_VERSION) {
+        db.close();
+        reject(new DOMException('База создана более новой версией приложения.', 'VersionError'));
+        return;
+      }
       db.onversionchange = () => db.close();
       resolve(db);
     };
@@ -116,9 +129,10 @@ export function appendSnapshot(tx, entry, selected, evicted) {
   return added;
 }
 
-export function snapshotArchive({ name = DEFAULT_NAME, getFactory = () => globalThis.indexedDB } = {}) {
+export function snapshotArchive({ name = DEFAULT_NAME, getFactory = () => globalThis.indexedDB,
+  open = () => openDatabase(getFactory(), name) } = {}) {
   async function access(mode, action) {
-    const db = await openDatabase(getFactory(), name);
+    const db = await open();
     try {
       return await new Promise((resolve, reject) => {
         const tx = db.transaction('snapshots', mode, { durability: 'strict' });

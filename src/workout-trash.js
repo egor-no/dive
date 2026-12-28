@@ -73,8 +73,9 @@ export function settleLocalTrash(db, readDiary) {
   }, store => store.index('pending').getAll(1));
 }
 
-async function withTrash({ name = DEFAULT_NAME, getFactory = () => globalThis.indexedDB }, action) {
-  const db = await openDatabase(getFactory(), name);
+async function withTrash({ name = DEFAULT_NAME, getFactory = () => globalThis.indexedDB,
+  open = () => openDatabase(getFactory(), name) }, action) {
+  const db = await open();
   try { return await action(db); }
   finally { db.close(); }
 }

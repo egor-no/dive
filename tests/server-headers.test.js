@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { serve } from '../scripts/server.mjs';
+import { testOrigin } from './browser-sandbox.js';
 
 test('protect application, assets, HEAD and errors without enabling HSTS on localhost', async t => {
   const server = createServer(serve).listen(0, '127.0.0.1');
@@ -12,7 +13,7 @@ test('protect application, assets, HEAD and errors without enabling HSTS on loca
     ['GET', '/', 200], ['GET', '/src/app.js', 200], ['HEAD', '/src/styles.css', 200],
     ['GET', '/manifest.webmanifest', 200], ['GET', '/missing', 404], ['POST', '/', 405],
   ]) {
-    const response = await fetch('http://127.0.0.1:' + server.address().port + path, { method });
+    const response = await fetch(testOrigin(server.address()) + path, { method });
     assert.equal(response.status, status);
     const h = response.headers;
     assert.equal(h.get('x-content-type-options'), 'nosniff');
@@ -37,7 +38,7 @@ test('the linked manifest opens the Russian journal at the origin root in standa
   const server = createServer(serve).listen(0, '127.0.0.1');
   t.after(() => server.close());
   await once(server, 'listening');
-  const origin = 'http://127.0.0.1:' + server.address().port;
+  const origin = testOrigin(server.address());
   const html = await (await fetch(origin)).text();
   assert.match(html, /<link rel="manifest" href="\/manifest\.webmanifest">/);
   const response = await fetch(origin + '/manifest.webmanifest');

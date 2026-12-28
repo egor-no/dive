@@ -1,3 +1,4 @@
+import './verified-environment.js';
 // Run only in the disposable browser profile created by indexeddb-store.test.js.
 import { backupJSON, validateWorkout } from '../src/domain.js';
 import { createDiaryStore } from '../src/diary-migration.js';

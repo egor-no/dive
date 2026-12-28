@@ -13,13 +13,13 @@ const valid = backupJSON([workout]);
 const emptyCopy = () => new Blob([backupJSON([])]);
 
 // Exercise the actual settings, import and download handlers with an in-memory diary.
-async function openSettings(t, initial, { webLocks = true, searchTimers = false } = {}) {
+async function openSettings(t, initial, { webLocks = true, searchTimers = false, marker = null, factory = isolatedSnapshots() } = {}) {
   const downloads = [], writes = [];
   let locked = false;
   const storage = {
     raw: initial,
     getItem(key) {
-      if (key === MIGRATION_KEY) return null;
+      if (key === MIGRATION_KEY) return marker;
       assert.equal(key, STORAGE_KEY);
       if (this.raw instanceof Error) throw this.raw;
       return this.raw;
@@ -62,7 +62,9 @@ async function openSettings(t, initial, { webLocks = true, searchTimers = false 
     locked = true;
     try { return await task(); } finally { locked = false; }
   } } } : {};
-  for (const [key, value] of Object.entries({ document, window, navigator, location: { hash: '#diary' }, localStorage: storage, indexedDB: isolatedSnapshots() })) {
+  const globals = { document, window, navigator, location: { hash: '#diary' }, localStorage: storage, indexedDB: factory };
+  if (marker) globals.BroadcastChannel = class { close() {} };
+  for (const [key, value] of Object.entries(globals)) {
     const original = Object.getOwnPropertyDescriptor(globalThis, key);
     Object.defineProperty(globalThis, key, { value, configurable: true });
     t.after(() => { if (original) Object.defineProperty(globalThis, key, original); else delete globalThis[key]; });
@@ -887,6 +889,40 @@ test('quota failure keeps the workout editor and its draft intact', async t => {
   assert.match(ui.html(), /workout-form/);
   assert.equal(ui.select('[name="title"]').value, 'Новый заголовок');
   assert.equal(ui.storage.raw, valid);
+});
+
+test('missing migrated database only offers the unchanged pre-migration source with a warning', async t => {
+  const marker = 'active:' + crypto.randomUUID();
+  const raw = '  ' + damaged + '\r\n';
+  const ui = await openSettings(t, raw, { marker });
+  assert.match(ui.html(), /Перенесённая база IndexedDB не найдена/);
+  assert.match(ui.html(), /может быть устаревшей и не содержать изменений/);
+  assert.match(ui.html(), /незашифрованные данные/);
+  assert.match(ui.html(), /data-action="export-before-migration"/);
+  assert.doesNotMatch(ui.html(), /data-action="export(-raw)?"/);
+  await ui.click('export');
+  assert.equal(ui.downloads.length, 0);
+  await ui.click('export-before-migration');
+  assert.equal(ui.downloads.length, 1);
+  assert.match(ui.downloads[0].name, /^nyrok-before-migration-/);
+  assert.deepEqual(Buffer.from(await ui.downloads[0].blob.arrayBuffer()), Buffer.from(raw));
+  assert.equal(ui.storage.getItem(MIGRATION_KEY), marker);
+  assert.equal(ui.storage.raw, raw);
+  ui.storage.raw = null;
+  await ui.click('export-before-migration');
+  assert.equal(ui.downloads.length, 1);
+  assert.doesNotMatch(ui.select('[data-backup-controls]').innerHTML, /export-before-migration/);
+  assert.deepEqual(ui.writes, []);
+});
+
+test('denied IndexedDB access hides technical details and still permits only the old local copy', async t => {
+  const factory = { async databases() { throw new Error('PRIVATE STACK'); } };
+  const ui = await openSettings(t, valid, { marker: 'active:' + crypto.randomUUID(), factory });
+  assert.match(ui.html(), /Нет доступа к IndexedDB/);
+  assert.doesNotMatch(ui.html(), /PRIVATE STACK|data-action="export"/);
+  await ui.click('export-before-migration');
+  assert.equal(await ui.downloads[0].blob.text(), valid);
+  assert.deepEqual(ui.writes, []);
 });
 
 test('damaged diary only offers the exact original and is replaced only after confirmation', async t => {

@@ -1,3 +1,4 @@
+import './verified-environment.js';
 // Only served in a fresh, disposable Edge/Chromium profile.
 const violations = [];
 document.addEventListener('securitypolicyviolation', event => {

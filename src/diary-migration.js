@@ -1,6 +1,8 @@
-import { createWorkoutStore, DiaryReadError, MIGRATION_KEY, parseStoredWorkouts, readWorkouts, STORAGE_KEY, workoutLocks } from './storage.js';
+import { backupBlob, createWorkoutStore, DiaryReadError, measureDiary, MIGRATION_KEY, parseStoredWorkouts, readWorkouts, STORAGE_KEY, workoutLocks } from './storage.js';
+import { parseBackup } from './domain.js';
+import { checkDiaryLimits, diaryState } from './storage-limits.js';
 import { settleLocalTrash } from './workout-trash.js';
-import { copyDiaryToEmptyDatabase, createIndexedDBWorkoutStore } from './indexeddb-store.js';
+import { copyDiaryToEmptyDatabase, createIndexedDBWorkoutStore, recoveryTarget } from './indexeddb-store.js';
 import { existingMigration } from './diary-snapshots.js';
 
 const browserStorage = () => globalThis.localStorage;
@@ -17,7 +19,7 @@ function marker(storage) {
 // Probe without creating a database. Never switch an active session back.
 export function createDiaryStore(options = {}) {
   const local = createWorkoutStore(options);
-  let active, startedLocal = false;
+  let active, activeId, startedLocal = false;
   const subscribers = new Map();
   async function select() {
     if (active) return active;
@@ -31,6 +33,7 @@ export function createDiaryStore(options = {}) {
         return active ?? local;
       }
       if (!active) {
+        activeId = migrationId;
         active = createIndexedDBWorkoutStore({ ...options, migrationId });
         for (const [listener, unsubscribe] of subscribers) {
           unsubscribe();
@@ -45,6 +48,57 @@ export function createDiaryStore(options = {}) {
     subscribe(listener) {
       subscribers.set(listener, (active ?? local).subscribe(listener));
       return () => { subscribers.get(listener)?.(); subscribers.delete(listener); };
+    },
+    get migrated() { return Boolean(active); },
+    // Reading the old source never switches the active backend.
+    getPreMigrationSource() {
+      if (!active) return null;
+      try { return (options.getStorage ?? browserStorage)().getItem(STORAGE_KEY); }
+      catch { return null; }
+    },
+    async previewRecovery(fileText) {
+      await select();
+      const locks = (options.getLocks ?? workoutLocks)();
+      if (!locks?.request) throw new Error('Для безопасного восстановления необходимы Web Locks.');
+      const storage = (options.getStorage ?? browserStorage)();
+      const id = activeId;
+      const original = storage.getItem(STORAGE_KEY);
+      const localCopy = fileText === undefined;
+      const text = localCopy ? original : fileText;
+      const checkSource = () => {
+        if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id) ||
+            storage.getItem(MIGRATION_KEY) !== 'active:' + id || storage.getItem(STORAGE_KEY) !== original) {
+          throw new Error('Отметка переноса или исходный дневник изменились. Откройте дневник заново.');
+        }
+      };
+      checkSource();
+      if (text === null) throw new Error('Копия до переноса недоступна.');
+      // Both sources must pass the strict external importer, including the limits
+      // on the normalized export. Only the immutable input is trusted on confirm.
+      const workouts = parseBackup(text);
+      if (!workouts.length) throw new Error('В этой копии нет тренировок для восстановления.');
+      const source = JSON.parse(text);
+      checkDiaryLimits(measureDiary(workouts, source.workouts, diaryState(source.workouts, id, source.version)));
+      backupBlob(workouts);
+      const target = await recoveryTarget(options);
+      let used = false;
+      return {
+        workouts, localCopy, target,
+        async confirm() {
+          if (used) throw new Error('Откройте предварительный просмотр заново.');
+          used = true;
+          return locks.request(STORAGE_KEY, { mode: 'exclusive' }, async () => {
+            checkSource();
+            if (await recoveryTarget(options) !== target) throw new Error('Состояние базы изменилось. Проверьте дневник заново.');
+            checkSource();
+            // The existing active marker is already the intended final value.
+            // Commit its ID with the rows. No cross-storage switch or gap on restart.
+            await copyDiaryToEmptyDatabase(options, source, parseBackup(text), id, checkSource, null, target);
+            checkSource();
+            return active.afterRecovery();
+          });
+        },
+      };
     },
     async getRecoveryBackup() {
       try { return await (await select()).getRecoveryBackup(); }

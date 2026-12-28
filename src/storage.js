@@ -224,9 +224,19 @@ export async function commitWorkouts(storage, change, locks = workoutLocks(), op
 
 // A failed read is never an empty diary. An unreadable but accessible revision
 // can still be backed up and explicitly replaced after import confirmation.
+const readProblems = {
+  missing: 'Перенесённая база IndexedDB не найдена.',
+  metadata: 'Служебные данные дневника отсутствуют или повреждены.',
+  mismatch: 'Идентификатор переноса в базе не совпадает с отметкой в браузере.',
+  unavailable: 'Нет доступа к IndexedDB. Проверьте разрешения браузера.',
+  read: 'Ошибка чтения записей дневника.',
+};
+
 export class DiaryReadError extends Error {
-  constructor(cause, revision) {
-    super('Не удалось прочитать дневник.', { cause });
+  constructor(cause, revision, code = 'read') {
+    super('Не удалось прочитать дневник. ' + readProblems[code], { cause });
+    this.code = code;
+    this.detail = readProblems[code];
     this.revision = revision;
     this.canRecover = Boolean(revision);
   }

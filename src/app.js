@@ -853,6 +853,7 @@ document.addEventListener('click', async event => {
   else if (action === 'snapshot-preview' || action === 'snapshot-source') await backups.selectSnapshot(Number(id), action === 'snapshot-source');
   else if (action === 'export') await backups.exportBackup();
   else if (action === 'export-raw') await backups.exportSource();
+  else if (action === 'export-before-migration') backups.exportBeforeMigration();
   else if (action === 'choose-import') document.querySelector('#import-file').click();
   else if (action === 'demo-on' || action === 'demo-off') {
     diary.setDemo(action === 'demo-on', today);

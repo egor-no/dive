@@ -3,8 +3,7 @@ import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const production = process.argv.includes('--dist');
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', production ? 'dist' : '.');
+const project = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const port = Number(process.env.PORT || 4174);
 const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp', '.json': 'application/json; charset=utf-8', '.webmanifest': 'application/manifest+json; charset=utf-8' };
 export const securityHeaders = {
@@ -22,7 +21,8 @@ export const securityHeaders = {
   'X-Frame-Options': 'DENY',
 };
 
-export async function serve(request, response) {
+export async function serve(request, response, production = process.argv.includes('--dist')) {
+  const root = production ? path.join(project, 'dist') : project;
   for (const [name, value] of Object.entries(securityHeaders)) response.setHeader(name, value);
   try {
     if (!['GET', 'HEAD'].includes(request.method)) { response.writeHead(405); response.end(); return; }

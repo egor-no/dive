@@ -23,15 +23,13 @@ export function createDiarySession(store, onRefresh) {
     // A later read or a completed write takes precedence over a delayed response.
     if (request !== readSequence) return;
     const failed = current instanceof DiaryReadError;
-    if (!initial && failed === Boolean(storageError) && current.revision === storageRevision) return current.blob;
+    if (!initial && !failed && !storageError && current.revision === storageRevision) return current.blob;
     storageRevision = current.revision;
     canRecover = failed && current.canRecover;
     warning = current.warning ?? '';
     oversized = Boolean(current.oversized);
     if (failed) {
-      storageError = initial
-        ? 'Не удалось прочитать сохранённый дневник. Исходные данные не изменены. Откройте «Данные» для восстановления.'
-        : 'Данные изменились в другой вкладке, но их не удалось прочитать. Откройте «Данные».';
+      storageError = `Не удалось прочитать существующий дневник. ${current.detail} Исходные данные не изменены.`;
     } else {
       workouts = current.workouts;
       storageError = '';
@@ -41,16 +39,21 @@ export function createDiarySession(store, onRefresh) {
   }
 
   async function persist(change) {
+    const recovering = change.type === 'recovery';
+    if (recovering && (example || !storageError || !store.migrated)) {
+      throw new Error('Состояние дневника изменилось. Проверьте его заново.');
+    }
     if (example) {
       if (change.type === 'import') throw new Error('Выйдите из примера перед импортом.');
       const previous = example;
       example = applyWorkoutChange(previous, change);
       return previous;
     }
-    if (storageError && change.type !== 'import') throw new Error('Сначала восстановите дневник в разделе «Данные», чтобы не перезаписать исходные записи.');
+    if (storageError && !recovering && (change.type !== 'import' || store.migrated)) throw new Error('Сначала восстановите дневник в разделе «Данные», чтобы не перезаписать исходные записи.');
     try {
       let saved;
-      if (change.trashId) saved = await store.restoreWorkout(change.trashId);
+      if (recovering) saved = await change.preview.confirm();
+      else if (change.trashId) saved = await store.restoreWorkout(change.trashId);
       else if (change.snapshot) saved = await store.restoreSnapshot(change.snapshot.id, change.expectedRevision, change.snapshot.checksum);
       else if (change.type === 'import') saved = await store.replaceAll(change.workouts, change.expectedRevision);
       else if (change.after) saved = await store.saveWorkout(change.after, change.before);
@@ -64,6 +67,7 @@ export function createDiarySession(store, onRefresh) {
       canRecover = false;
       return saved.previous;
     } catch (error) {
+      if (recovering) throw error;
       // A storage event can arrive after the rejection. Keep the editor's original baseline.
       await refreshDiary();
       throw error;

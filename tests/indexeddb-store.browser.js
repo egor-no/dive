@@ -1,3 +1,4 @@
+import './verified-environment.js';
 import { createIndexedDBWorkoutStore } from '../src/indexeddb-store.js';
 import { backupJSON, parseBackup, validateWorkout } from '../src/domain.js';
 import { DiaryReadError, MIGRATION_KEY, STORAGE_KEY } from '../src/storage.js';
@@ -64,6 +65,11 @@ function migrationFixture(source = backupJSON([a, b])) {
   return { name, storage, target: first, options, migrate: () => migrateToIndexedDB(options),
     open: () => createDiaryStore(options), source: () => storage.getItem(STORAGE_KEY),
     marker: () => storage.getItem(MIGRATION_KEY) };
+}
+function recoveryFixture(source) {
+  const f = migrationFixture(source);
+  f.storage.setItem(MIGRATION_KEY, 'active:' + crypto.randomUUID());
+  return f;
 }
 function equal(actual, expected) {
   if (JSON.stringify(actual) !== JSON.stringify(expected)) {
@@ -163,7 +169,7 @@ async function checkMigratedEditors(original) {
   } finally { frames.forEach(frame => frame.remove()); }
 }
 
-export const cases = {
+export const editors = {
   async 'migrated diary survives writes, competing tabs, trash, JSON import and snapshot restore with identical reports'() {
     const first = extendedWorkout();
     const past = { ...b, date: '2019-12-31' };
@@ -476,6 +482,9 @@ export const cases = {
     } finally { frame.remove(); }
     await checkMigratedEditors(JSON.parse(localStorage.getItem(STORAGE_KEY)).workouts[0]);
   },
+};
+
+export const trash = {
   async 'trash preserves the entire workout and excludes it from all active views and JSON'() {
     const original = structuredClone(a);
     original.comment = 'Техника с доской';
@@ -686,6 +695,9 @@ export const cases = {
     await f.open().restoreWorkout(entry.trashId);
     equal((await f.open().getAll()).workouts, [b]);
   },
+};
+
+export const snapshots = {
   async 'local import saves the exact previous source, restore is reversible and export stays v4'() {
     const original = backupJSON([a, b]);
     const f = migrationFixture(original);
@@ -844,6 +856,9 @@ export const cases = {
     equal((await first.listSnapshots()).map(row => row.bytes), [1, SNAPSHOT_BYTES, SNAPSHOT_BYTES]);
     await rejects(makeSnapshot('local', data + 'x', null, 'import'), /превышает/);
   },
+};
+
+export const limits = {
   async 'oversized existing diary allows recovery and gradual reduction but no replacement or growth'() {
     const { first, name } = fixture();
     const large = { ...extendedWorkout(), padding: '' };
@@ -873,6 +888,9 @@ export const cases = {
     equal(JSON.stringify(restored.workouts) === JSON.stringify([large]), true);
     equal((await first.listTrash()).length, 2);
   },
+};
+
+export const migration = {
   async 'missing migration flag selects the newer indexed diary even after deletion of all rows'() {
     const f = migrationFixture();
     const old = f.source();
@@ -1091,6 +1109,153 @@ export const cases = {
     equal(f.source(), original);
     equal((await f.open().getAll()).workouts, [a, b]);
   },
+};
+
+export const recovery = {
+  async 'R2 local preview is read-only and a confirmed missing database round-trips all fields'() {
+    const rows = [extendedWorkout(), b];
+    const source = '  ' + backupJSON(rows) + '\n';
+    const f = recoveryFixture(source), marker = f.marker(), store = f.open();
+    await rejects(store.getAll(), /не найдена/);
+    const preview = await store.previewRecovery();
+    equal([preview.localCopy, preview.target, preview.workouts], [true, 'missing', rows]);
+    equal((await indexedDB.databases()).some(info => info.name === f.name), false);
+    preview.workouts.reverse(); // Never write mutable display data.
+    equal((await preview.confirm()).workouts, rows);
+    await rejects(preview.confirm(), /заново/);
+    await rejects(f.open().previewRecovery(), /уже есть/);
+    equal((await f.open().getAll()).workouts, rows);
+    equal(JSON.parse(await (await f.open().getBackup()).blob.text()).workouts, rows);
+    equal([f.marker(), f.source()], [marker, source]);
+  },
+  async 'R2 external file restores empty schema without metadata even with a broken old source'() {
+    const f = recoveryFixture('{broken'), marker = f.marker(), store = f.open();
+    await f.target.getAll();
+    await rejects(store.getAll(), /прочитать/);
+    await rejects(store.previewRecovery(), /JSON/);
+    const rows = [extendedWorkout(), b];
+    const preview = await store.previewRecovery(backupJSON(rows));
+    equal([preview.localCopy, preview.target], [false, 'empty']);
+    equal((await preview.confirm()).workouts, rows);
+    equal(JSON.parse(await (await f.open().getBackup()).blob.text()).workouts, rows);
+    equal([f.marker(), f.source()], [marker, '{broken']);
+  },
+  async 'R2 historical v1–v3 sources keep raw records and reopen with the standard importer view'() {
+    const common = { id: 'old', date: a.date, createdAt: a.createdAt, comment: 'До переноса' };
+    const old = { ...common, type: 'timed', distance: 100, duration: 108, style: 'freestyle' };
+    const second = { ...common, title: 'Архив', distance: null, duration: 360, style: '',
+      exercises: [{ id: 'swim', distance: 100, style: 'freestyle', description: '', timed: true, duration: 95, result: 91 }] };
+    const third = extendedWorkout();
+    const exercise = third.blocks[0].exercises[0];
+    delete exercise.repeats;
+    exercise.resultMode = 'rounds';
+    delete exercise.results[0].repeat;
+    for (const [version, row] of [[1, old], [2, second], [3, third]]) {
+      const text = JSON.stringify({ version, workouts: [row] });
+      const f = recoveryFixture(null);
+      const preview = await f.open().previewRecovery(text);
+      await preview.confirm();
+      equal(await raw(f.name, s => s.getAll()), [row]);
+      equal((await f.open().getAll()).workouts, parseBackup(text));
+      equal(parseBackup(await (await f.open().getBackup()).blob.text()), parseBackup(text));
+    }
+  },
+  async 'R2 both sources enforce strict validation and refuse uncertain storage or missing locks'() {
+    const invalid = structuredClone(a);
+    invalid.blocks[0].rounds = 10001;
+    const f = recoveryFixture(backupJSON([invalid]));
+    const store = f.open();
+    await rejects(store.previewRecovery(), /огранич|много|превыш|допуст|круг|проход|выполн/i);
+    await rejects(store.previewRecovery('{'), /JSON/);
+    await rejects(store.previewRecovery(backupJSON([])), /нет тренировок/);
+    const file = backupJSON([a]);
+    await rejects(createDiaryStore({ ...f.options, getLocks: () => null }).previewRecovery(file), /Web Locks/);
+    for (const databases of [async () => { throw new Error('Denied'); }, async () => [{ name: f.name }]]) {
+      const factory = { databases, open: indexedDB.open.bind(indexedDB) };
+      await rejects(createDiaryStore({ ...f.options, getFactory: () => factory }).previewRecovery(file), /Denied|изменилось/);
+    }
+    equal((await indexedDB.databases()).some(info => info.name === f.name), false);
+  },
+  async 'R2 existing workouts, ambiguous metadata and auxiliary stores independently prevent recovery'() {
+    for (const table of ['workouts', 'meta', 'snapshots', 'trash', 'drafts']) {
+      const f = recoveryFixture(), marker = f.marker();
+      await f.target.getAll();
+      const preview = await f.open().previewRecovery();
+      const row = table === 'workouts' ? extendedWorkout() : { id: 1, trashId: 'kept', data: 'original' };
+      await raw(f.name, s => table === 'meta' ? s.add(row, 'unknown') : s.add(row), table);
+      await rejects(preview.confirm(), /уже есть/);
+      await rejects(f.open().previewRecovery(), /уже есть/);
+      equal(await raw(f.name, s => s.getAll(), table), [row]);
+      equal(f.marker(), marker);
+    }
+  },
+  async 'R2 another tab changes the marker, original or database after preview'() {
+    for (const key of [MIGRATION_KEY, STORAGE_KEY, null]) {
+      const f = recoveryFixture();
+      const preview = await f.open().previewRecovery(backupJSON([b]));
+      if (key) f.storage.setItem(key, key === STORAGE_KEY ? backupJSON([b]) : 'active:' + crypto.randomUUID());
+      else await f.target.getAll();
+      await rejects(preview.confirm(), /изменил/);
+      equal((await indexedDB.databases()).some(info => info.name === f.name), !key);
+    }
+  },
+  async 'R2 an auxiliary write immediately before the final transaction is protected'() {
+    const f = recoveryFixture();
+    await f.target.getAll();
+    const preview = await f.open().previewRecovery();
+    const draft = { id: 'late', value: 'new' };
+    await intercept('transaction', (db, begin, stores, mode, ...rest) => {
+      if (db.name === f.name && mode === 'readwrite') {
+        begin('drafts', 'readwrite').objectStore('drafts').add(draft);
+      }
+      return begin(stores, mode, ...rest);
+    }, () => rejects(preview.confirm(), /уже есть/), IDBDatabase.prototype);
+    equal(await raw(f.name, s => s.getAll(), 'drafts'), [draft]);
+    equal(await raw(f.name, s => s.count()), 0);
+    equal(await raw(f.name, s => s.count(), 'meta'), 0);
+  },
+  async 'R2 simultaneous confirmations have exactly one winner'() {
+    const f = recoveryFixture(null);
+    const plans = await Promise.all([a, b].map(row => f.open().previewRecovery(backupJSON([row]))));
+    const attempts = await Promise.allSettled(plans.map(plan => plan.confirm()));
+    const winners = attempts.filter(result => result.status === 'fulfilled');
+    equal(winners.length, 1);
+    equal((await f.open().getAll()).workouts, winners[0].value.workouts);
+    equal(f.source(), null);
+  },
+  async 'R2 quota failure, transaction abort and incorrect write all roll back and permit a fresh attempt'() {
+    for (const fault of ['quota', 'abort', 'corrupt', 'metadata']) {
+      const f = recoveryFixture(), marker = f.marker(), original = f.source();
+      const preview = await f.open().previewRecovery();
+      await intercept('add', (store, add, value, ...rest) => {
+        if (store.name === 'meta' && fault === 'quota') throw new DOMException('Full', 'QuotaExceededError');
+        if (store.name === 'meta' && fault === 'metadata') value.revision = 'changed';
+        if (store.name === 'workouts' && fault === 'corrupt') value.blocks[0].exercises[0].results[0].timeCs++;
+        const request = add(value, ...rest);
+        if (store.name === 'meta' && fault === 'abort') request.onsuccess = () => store.transaction.abort();
+        return request;
+      }, async () => {
+        const error = await rejects(preview.confirm(), /Full|прервана|не совпадает/);
+        if (fault === 'quota') equal(error.name, 'QuotaExceededError');
+      });
+      for (const table of ['workouts', 'meta']) equal(await raw(f.name, s => s.count(), table), 0);
+      equal([f.marker(), f.source()], [marker, original]);
+      equal((await (await f.open().previewRecovery()).confirm()).workouts, [a, b]);
+    }
+  },
+  async 'R2 interruption immediately after commit needs no marker write and no replay'() {
+    const f = recoveryFixture(), marker = f.marker(), source = f.source();
+    const preview = await f.open().previewRecovery();
+    let writing = false;
+    await intercept('transaction', (db, begin, stores, mode, ...rest) => {
+      if (db.name === f.name && mode === 'readwrite') writing = true;
+      if (writing && mode === 'readonly') throw new Error('Interrupted');
+      return begin(stores, mode, ...rest);
+    }, () => rejects(preview.confirm(), /Interrupted/), IDBDatabase.prototype);
+    equal([f.marker(), f.source()], [marker, source]);
+    equal((await f.open().getAll()).workouts, [a, b]);
+    await rejects(f.open().previewRecovery(), /уже есть/);
+  },
   async 'active empty, unavailable or missing IndexedDB never falls back to the old diary'() {
     const f = migrationFixture();
     const original = f.source();
@@ -1100,18 +1265,87 @@ export const cases = {
     equal(await f.migrate(), { status: 'already-migrated', count: 0 });
     equal((await f.open().getAll()).workouts, []);
     const denied = createDiaryStore({ ...f.options, getFactory() { throw new Error('Denied'); } });
-    await rejects(denied.getAll(), /прочитать/);
+    equal((await rejects(denied.getAll(), /прочитать/)).code, 'unavailable');
     await rejects(denied.getBackup(), /прочитать/);
+    equal(denied.getPreMigrationSource(), original);
+    const marker = f.marker();
     await new Promise((resolve, reject) => {
       const drop = indexedDB.deleteDatabase(f.name);
       drop.onsuccess = resolve;
       drop.onerror = () => reject(drop.error);
     });
-    await rejects(f.migrate(), /прочитать/);
-    await rejects(f.open().getAll(), /прочитать/);
+    equal((await rejects(f.migrate(), /прочитать/)).code, 'missing');
+    const missing = f.open();
+    equal((await rejects(missing.getAll(), /прочитать/)).code, 'missing');
+    await rejects(missing.getBackup(), /не найдена/);
+    equal(await missing.getRecoveryBackup(), null);
+    equal(missing.getPreMigrationSource(), original);
+    await rejects(missing.listTrash(), /не найдена/);
+    await rejects(missing.listSnapshots(), /не найдена/);
     await rejects(f.open().saveWorkout(a), /прочитать/);
+    // Enumeration can be unavailable or become stale before the open request.
+    for (const databases of [undefined, async () => [{ name: f.name }]]) {
+      const factory = { databases, open: indexedDB.open.bind(indexedDB) };
+      const race = createDiaryStore({ ...f.options, getFactory: () => factory });
+      equal((await rejects(race.getAll(), /не найдена/)).code, 'missing');
+      equal((await indexedDB.databases()).some(info => info.name === f.name), false);
+    }
+    equal(f.marker(), marker);
     equal(f.source(), original);
   },
+  async 'migrated reads never upgrade an older database with missing metadata'() {
+    const f = migrationFixture();
+    const marker = 'active:' + crypto.randomUUID();
+    f.storage.setItem(MIGRATION_KEY, marker);
+    const original = f.source();
+    await new Promise((resolve, reject) => {
+      const request = indexedDB.open(f.name, 1);
+      request.onupgradeneeded = () => {
+        request.result.createObjectStore('workouts', { keyPath: 'id' }).add(a);
+        request.result.createObjectStore('meta');
+      };
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => { request.result.close(); resolve(); };
+    });
+    const store = f.open();
+    await rejects(store.getAll(), /Служебные данные/);
+    await rejects(store.getBackup(), /Служебные данные/);
+    equal(store.getPreMigrationSource(), original);
+    equal((await indexedDB.databases()).find(db => db.name === f.name).version, 1);
+    equal(await raw(f.name, table => table.getAll()), [a]);
+    equal(f.marker(), marker);
+  },
+  async 'migrated reads distinguish broken metadata, foreign migration and invalid records without writes'() {
+    const f = migrationFixture('  ' + backupJSON([extendedWorkout(), b]) + '\n');
+    const original = f.source();
+    equal(await f.migrate(), { status: 'migrated', count: 2 });
+    const marker = f.marker();
+    const state = await raw(f.name, store => store.get('diary'), 'meta');
+    const before = async () => Promise.all(['meta', 'workouts', 'snapshots', 'trash', 'drafts'].map(
+      table => raw(f.name, store => store.getAll(), table)));
+    async function check(code, message) {
+      const rows = await before();
+      const store = f.open();
+      equal((await rejects(store.getAll(), message)).code, code);
+      equal((await rejects(store.getBackup(), message)).code, code);
+      equal(store.getPreMigrationSource(), original);
+      equal(await before(), rows);
+      equal(f.marker(), marker);
+      equal(f.source(), original);
+    }
+    await raw(f.name, store => store.delete('diary'), 'meta');
+    await check('metadata', /Служебные данные/);
+    await raw(f.name, store => store.put({ ...state, order: [] }, 'diary'), 'meta');
+    await check('metadata', /Служебные данные/);
+    await raw(f.name, store => store.put({ ...state, migrationId: crypto.randomUUID() }, 'diary'), 'meta');
+    await check('mismatch', /не совпадает/);
+    await raw(f.name, store => store.put(state, 'diary'), 'meta');
+    await raw(f.name, store => store.put({ ...a, date: 'invalid' }));
+    await check('read', /Ошибка чтения записей/);
+  },
+};
+
+export const operations = {
   async 'v4 stores individual workouts by ID, preserves order and returns previous data'() {
     const { name, first, open } = fixture();
     const empty = await first.getAll();

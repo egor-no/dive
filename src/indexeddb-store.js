@@ -2,17 +2,72 @@ import { backupJSON, normalizeLegacyResultMode, parseBackup, validateStoredWorko
 import { applyWorkoutChange, backupBlob, DiaryReadError, limitStatus, measureDiary, validateDiary } from './storage.js';
 import { byteLength, checkDiaryLimits, diaryState, exceedsLimits } from './storage-limits.js';
 import { diaryUsage, measureRows, updateTotals } from './diary-usage.js';
-import { DEFAULT_NAME, openDatabase, appendSnapshot, makeSnapshot, snapshotArchive } from './diary-snapshots.js';
+import { DEFAULT_NAME, SCHEMA_VERSION, openDatabase, appendSnapshot, makeSnapshot, snapshotArchive } from './diary-snapshots.js';
 import { addChecked, manageTrash, restoreInto, trashEntry } from './workout-trash.js';
+
+const recoveryStores = ['workouts', 'meta', 'snapshots', 'trash', 'drafts'];
+const changedTarget = 'Состояние базы изменилось. Откройте предварительный просмотр заново.';
+
+function checkRecoverySchema(db) {
+  if (db.version !== SCHEMA_VERSION || db.objectStoreNames.length !== recoveryStores.length ||
+      !recoveryStores.every(name => db.objectStoreNames.contains(name))) {
+    throw new Error('Не удалось подтвердить структуру базы. Восстановление заблокировано.');
+  }
+}
+
+// Check every store in the same transaction as the inserts, including unknown
+// metadata keys. Never clear, overwrite or prune anything during recovery.
+function checkEmpty(tx) {
+  const keys = { workouts: 'id', meta: null, snapshots: 'id', trash: 'trashId', drafts: 'id' };
+  if (recoveryStores.some(name => {
+    const store = tx.objectStore(name);
+    return store.keyPath !== keys[name] || store.autoIncrement !== (name === 'snapshots') ||
+      store.indexNames.length !== (name === 'trash' ? 1 : 0) ||
+      (name === 'trash' && (!store.indexNames.contains('pending') || store.index('pending').keyPath !== 'pending'));
+  })) {
+    throw new Error('Не удалось подтвердить структуру базы. Восстановление заблокировано.');
+  }
+  const counts = recoveryStores.map(name => tx.objectStore(name).count());
+  return () => {
+    if (counts.some(request => request.result !== 0)) {
+      throw new Error('В базе уже есть данные. Восстановление без перезаписи невозможно.');
+    }
+  };
+}
+
+export async function recoveryTarget({ name = DEFAULT_NAME, getFactory = () => globalThis.indexedDB }) {
+  const factory = getFactory();
+  const listed = factory.databases && (await factory.databases()).some(info => info.name === name);
+  const db = await openDatabase(factory, name, true);
+  if (!db) {
+    if (listed) throw new Error(changedTarget);
+    return 'missing';
+  }
+  try {
+    if (listed === false) throw new Error(changedTarget);
+    checkRecoverySchema(db);
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(recoveryStores, 'readonly');
+      const verify = checkEmpty(tx);
+      tx.onabort = () => reject(tx.error ?? new Error('Проверка базы прервана. Восстановление заблокировано.'));
+      tx.oncomplete = () => {
+        try { verify(); resolve(); } catch (error) { reject(error); }
+      };
+    });
+    return 'empty';
+  } finally { db.close(); }
+}
 
 // Both stores share the transaction scope. Queue writes synchronously in the
 // last read callback, while IndexedDB still considers the transaction active.
 function transact(db, mode, action, verify, auxiliary, trashId, point) {
   return new Promise((resolve, reject) => {
     // Ask for durable commit before the migration can become authoritative.
-    const stores = ['workouts', 'meta'];
-    if (auxiliary) stores.push(auxiliary);
+    const recovering = auxiliary === 'recovery';
+    const stores = recovering ? recoveryStores : ['workouts', 'meta'];
+    if (auxiliary && !recovering) stores.push(auxiliary);
     const tx = db.transaction(stores, mode, verify || auxiliary ? { durability: 'strict' } : undefined);
+    const verifyEmpty = recovering && checkEmpty(tx);
     let result, failure;
     tx.oncomplete = () => resolve(result);
     tx.onabort = () => reject(failure ?? tx.error ?? new Error('Транзакция прервана. Изменения не сохранены.'));
@@ -28,6 +83,7 @@ function transact(db, mode, action, verify, auxiliary, trashId, point) {
       };
     }
     function finish(rows, state, cached, row) {
+      if (recovering) verifyEmpty();
       result = action(rows, state, records, meta, selected?.result, cached, row);
       // A mismatch must abort the same transaction that inserted the records.
       if (verify) read(verify);
@@ -95,17 +151,20 @@ function readRow(row, state, legacy) {
 }
 
 function snapshot(rows, state) {
+  let code = 'metadata';
   try {
     if (state !== undefined && (typeof state?.revision !== 'string' || !state.revision)) {
       throw new Error('Некорректные данные дневника.');
     }
     const legacy = new Set(state?.legacyIds);
-    const workouts = orderedRows(rows, state).map(row => readRow(row, state, legacy.has(row.id)));
+    const ordered = orderedRows(rows, state);
+    code = 'read';
+    const workouts = ordered.map(row => readRow(row, state, legacy.has(row.id)));
     return { workouts, revision: state?.revision ?? null };
   } catch (error) {
     // A damaged snapshot must never match the revision of a readable diary.
     // Recovery may only replace exactly the damaged data seen at preview.
-    throw new DiaryReadError(error, JSON.stringify({ state, rows }));
+    throw new DiaryReadError(error, JSON.stringify({ state, rows }), code);
   }
 }
 
@@ -144,22 +203,27 @@ function immutable(value) {
 // Called only while holding the source diary's exclusive lock. Raw records
 // (including v1/v2) are copied verbatim. Validate both raw and application views.
 export async function copyDiaryToEmptyDatabase({ name = DEFAULT_NAME, getFactory = () => globalThis.indexedDB },
-  source, expected, migrationId, checkSource, markPending) {
+  source, expected, migrationId, checkSource, markPending, recovery = null) {
   const original = JSON.stringify(source.workouts);
   checkDiaryLimits(measureDiary(expected, source.workouts, diaryState(source.workouts, migrationId, source.version)));
   const expectedView = JSON.stringify(expected);
+  let writtenState;
   const verify = (rows, state) => {
     checkSource();
-    if (state?.migrationId !== migrationId || JSON.stringify(orderedRows(rows, state)) !== original ||
+    if (state?.migrationId !== migrationId || (writtenState && JSON.stringify(state) !== writtenState) ||
+        JSON.stringify(orderedRows(rows, state)) !== original ||
         JSON.stringify(snapshot(rows, state).workouts) !== expectedView) {
-      throw new Error('Содержимое IndexedDB не совпадает с исходным дневником. Перенос не подтверждён.');
+      throw new Error(recovery ? 'Содержимое базы не совпадает с копией. Восстановление не подтверждено. Проверьте дневник после повторного открытия.' :
+        'Содержимое IndexedDB не совпадает с исходным дневником. Перенос не подтверждён.');
     }
   };
-  const db = await openDatabase(getFactory(), name);
+  const db = await openDatabase(getFactory(), name, recovery === 'empty', { createOnly: recovery === 'missing' });
+  if (!db) throw new Error(changedTarget);
   try {
+    if (recovery) checkRecoverySchema(db);
     await transact(db, 'readwrite', (rows, state, records, meta) => {
       checkSource();
-      if (state?.migrationId === migrationId) return; // Interrupted after commit. Verify only.
+      if (!recovery && state?.migrationId === migrationId) return; // Interrupted after commit. Verify only.
       if (state !== undefined || rows.length) throw new Error('В IndexedDB уже есть дневник. Перезапись запрещена.');
       const order = source.workouts.map(item => item.id);
       const next = { revision: crypto.randomUUID(), order, migrationId };
@@ -167,12 +231,13 @@ export async function copyDiaryToEmptyDatabase({ name = DEFAULT_NAME, getFactory
         next.legacyVersion = source.version;
         next.legacyIds = order;
       }
+      if (recovery) writtenState = JSON.stringify(next);
       for (const workout of source.workouts) records.add(workout);
       meta.add(next, 'diary');
     }, (rows, state) => {
       verify(rows, state);
-      markPending();
-    });
+      markPending?.();
+    }, recovery ? 'recovery' : undefined);
     // Re-read committed data before switching the active backend.
     await transact(db, 'readonly', verify);
   } finally { db.close(); }
@@ -183,8 +248,28 @@ export function createIndexedDBWorkoutStore({ name = DEFAULT_NAME, getFactory = 
   let channel;
   const listeners = new Set();
   const channelName = `nyrok:diary:${name}`;
-  const archive = snapshotArchive({ name, getFactory });
+  const archive = snapshotArchive({ open });
   let cache;
+
+  async function open(readOnly = false) {
+    if (!migrationId) return openDatabase(getFactory(), name);
+    let db;
+    try {
+      const factory = getFactory();
+      if (!factory.databases || (await factory.databases()).some(info => info.name === name)) {
+        // A diagnostic read must not even upgrade an older, damaged schema.
+        db = await openDatabase(factory, name, readOnly, { existingOnly: true });
+      }
+    } catch (error) {
+      throw new DiaryReadError(error, undefined, 'unavailable');
+    }
+    if (!db) throw new DiaryReadError(null, undefined, 'missing');
+    if (!db.objectStoreNames.contains('meta') || !db.objectStoreNames.contains('workouts')) {
+      db.close();
+      throw new DiaryReadError(null, undefined, 'metadata');
+    }
+    return db;
+  }
 
   function publish({ state, totals, workouts, ...result }) {
     cache = state && { state, totals, workouts: workouts.map(immutable) };
@@ -192,12 +277,13 @@ export function createIndexedDBWorkoutStore({ name = DEFAULT_NAME, getFactory = 
   }
 
   async function run(mode, action, auxiliary, verify, trashId, point) {
-    const db = await openDatabase(getFactory(), name);
+    const db = await open(mode === 'readonly');
     try {
       return await transact(db, mode, (rows, state, records, meta, selected, cached, row) => {
-        if (migrationId && state?.migrationId !== migrationId) {
-          throw new DiaryReadError(new Error('Не найдена перенесённая база дневника.'));
+        if (migrationId && (typeof state?.migrationId !== 'string' || !state.migrationId)) {
+          throw new DiaryReadError(null, undefined, 'metadata');
         }
+        if (migrationId && state.migrationId !== migrationId) throw new DiaryReadError(null, undefined, 'mismatch');
         return action(rows, state, records, meta, selected, cached, row);
       }, verify, auxiliary, trashId, point);
     }
@@ -340,6 +426,11 @@ export function createIndexedDBWorkoutStore({ name = DEFAULT_NAME, getFactory = 
   return {
     readOnlyMessage: '',
     getAll: () => load(),
+    async afterRecovery() {
+      const saved = await load();
+      announce();
+      return saved;
+    },
     async saveWorkout(after, before = null) {
       if (!after?.id || (before && before.id !== after.id)) throw new Error('Некорректный идентификатор тренировки.');
       return commit(structuredClone({ before, after }));
@@ -348,10 +439,10 @@ export function createIndexedDBWorkoutStore({ name = DEFAULT_NAME, getFactory = 
       if (!before?.id) throw new Error('Для удаления нужна исходная тренировка.');
       return commit({ before: structuredClone(before) });
     },
-    listTrash: () => manageTrash({ name, getFactory }, 'list'),
-    pruneTrash: () => manageTrash({ name, getFactory }, 'prune'),
-    purgeWorkout: trashId => manageTrash({ name, getFactory }, 'purge', [trashId]),
-    clearTrash: ids => manageTrash({ name, getFactory }, 'clear', [...ids]),
+    listTrash: () => manageTrash({ open }, 'list'),
+    pruneTrash: () => manageTrash({ open }, 'prune'),
+    purgeWorkout: trashId => manageTrash({ open }, 'purge', [trashId]),
+    clearTrash: ids => manageTrash({ open }, 'clear', [...ids]),
     async restoreWorkout(trashId) {
       if (!trashId) throw new Error('Выберите запись в корзине.');
       return commit({ type: 'restore', trashId });
