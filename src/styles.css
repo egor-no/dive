@@ -146,6 +146,9 @@ button:focus-visible,a:focus-visible,summary:focus-visible { outline-color:var(-
 /* The space around and between achievements stays clickable. */
 .record-notice-stack { position:fixed; right:24px; bottom:24px; z-index:70; width:min(410px,calc(100vw - 32px)); height:calc(100dvh - 48px); display:flex; flex-direction:column; justify-content:flex-end; gap:12px; pointer-events:none; }
 .record-notice-stack[hidden] { display:none; }
+.record-notice.pwa-update { position:fixed; top:calc(18px + env(safe-area-inset-top)); right:18px; z-index:69; width:min(360px,calc(100vw - 36px)); max-height:calc(100dvh - 48px); }
+.pwa-update p { margin:10px 0 16px; font-size:14px; line-height:1.5; color:var(--slate); }
+.pwa-update>div { display:flex; flex-wrap:wrap; gap:10px; }
 .record-notice { position:relative; flex:none; max-height:100%; pointer-events:auto; overflow:auto; padding:24px 22px 22px; border:1px solid var(--line); border-top:2px solid var(--coral); border-radius:4px; background:var(--paper); color:var(--ink); box-shadow:0 8px 32px #203B4D20; animation:record-notice-enter .22s ease-out; }
 .record-notice .record-notice-close { position:absolute; top:5px; right:5px; width:36px; height:36px; font-size:25px; background:var(--paper); }
 .record-notice-heading { display:grid; grid-template-columns:minmax(0,1fr) 78px; align-items:center; gap:14px; padding-right:8px; }

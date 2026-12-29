@@ -83,7 +83,7 @@ async function onceExit(exit) {
   } finally { timer.abort(); }
 }
 
-export async function sandbox(t, browser) {
+export async function sandbox(t, browser, serveStatic = serve) {
   assert.ok(isAbsolute(browser));
   const profile = await temporaryProfile();
   const token = randomUUID();
@@ -102,7 +102,7 @@ export async function sandbox(t, browser) {
       interrupted = true;
       return res.destroy();
     }
-    return serve(req, res, true);
+    return serveStatic(req, res, true);
   });
   async function startServer() {
     server.listen(port ?? 0, '127.0.0.1');
@@ -125,13 +125,13 @@ export async function sandbox(t, browser) {
     await instance?.close();
     await profile.dispose();
   });
-  async function newTab() {
+  async function newTab(keep = false) {
     const { call } = instance;
     const old = tab;
     tab = (await call('Target.createTarget', { url: 'about:blank' })).targetId;
     const { sessionId } = await call('Target.attachToTarget', { targetId: tab, flatten: true });
     send = (method, params) => call(method, params, sessionId);
-    if (old) await call('Target.closeTarget', { targetId: old });
+    if (old && !keep) await call('Target.closeTarget', { targetId: old });
     await send('Network.enable');
   }
   async function proof() {
@@ -163,6 +163,24 @@ export async function sandbox(t, browser) {
   verified = true;
   return {
     requests, startServer, stopServer, newTab,
+    async secondTab() {
+      await proof();
+      const original = { tab, send };
+      await newTab(true);
+      const other = { tab, send };
+      const focus = async target => {
+        ({ tab, send } = target);
+        await send('Page.bringToFront');
+        await proof();
+      };
+      return {
+        first: () => focus(original), second: () => focus(other),
+        async close() {
+          await focus(original);
+          await instance.call('Target.closeTarget', { targetId: other.tab });
+        },
+      };
+    },
     interrupt(value) { interrupt = value; },
     get interrupted() { return interrupted; },
     async restart() {

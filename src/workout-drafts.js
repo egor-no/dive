@@ -98,7 +98,7 @@ export function autosaveDraft(store, initial, capture, report) {
     dispose() {
       document.removeEventListener('visibilitychange', hide);
       window.removeEventListener('pagehide', flush);
-      flush();
+      return flush();
     },
   };
 }

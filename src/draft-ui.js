@@ -1,7 +1,7 @@
 import { createDraftStore, autosaveDraft } from './workout-drafts.js';
 import { dateLabel, esc } from './ui.js';
 
-export function createDraftUI({ diary, modalRoot, openModal, closeModal, toast, getEditor, isSaving, whileSaving, resume }) {
+export function createDraftUI({ diary, modalRoot, openModal, closeModal, toast, getEditor, isSaving, whileSaving, trackWrite, resume }) {
   const drafts = createDraftStore();
 
   function trackDraft(form, editor, initial, capture) {
@@ -27,14 +27,14 @@ export function createDraftUI({ diary, modalRoot, openModal, closeModal, toast, 
         try { await session.finish(); }
         catch { this.warning = 'Не удалось удалить черновик. Проверьте его в разделе «Ваши данные».'; }
       },
-      dispose() { session.dispose(); editor.dispose(); },
+      dispose() { trackWrite(session.dispose()); editor.dispose(); },
     };
   }
 
   async function discardEditing() {
     if (isSaving()) return;
     const editor = getEditor();
-    const cleanup = editor?.finish?.();
+    const cleanup = trackWrite(editor?.finish?.());
     closeModal(true);
     await cleanup;
     if (editor?.warning) toast(editor.warning);
@@ -73,7 +73,7 @@ export function createDraftUI({ diary, modalRoot, openModal, closeModal, toast, 
         if (button.dataset.discard !== undefined) {
           if (!window.confirm('Удалить черновик без возможности восстановления?')) return;
           list.inert = true;
-          await drafts.remove(draft);
+          await trackWrite(drafts.remove(draft));
           if (!list.isConnected) return;
           button.closest('.settings-item').remove();
           if (!list.childElementCount) closeModal(true);

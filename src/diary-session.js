@@ -103,7 +103,7 @@ export function createDiarySession(store, onRefresh) {
       return blob;
     },
     pruneTrash() {
-      if (!storageError && !store.readOnlyMessage) store.pruneTrash().catch(() => {}); // Retry on the next access.
+      if (!storageError && !store.readOnlyMessage) return store.pruneTrash().catch(() => {}); // Retry on the next access.
     },
   };
 }

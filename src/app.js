@@ -78,7 +78,15 @@ const diary = createDiarySession(store, ({ initial }) => {
   window.dispatchEvent(new Event('nyrok:diary-updated'));
   if (!diary.storageError && !saving) toast('Дневник обновлён в другой вкладке');
 });
-const ui = { modalRoot, openModal, closeModal, toast, render, diary };
+// Some auxiliary writes can outlive their dialog. Keep the update guard
+// closed until the actual storage promise settles, even after dismissal.
+let pendingWrites = 0;
+async function trackWrite(promise) {
+  pendingWrites++;
+  try { return await promise; }
+  finally { pendingWrites--; }
+}
+const ui = { modalRoot, openModal, closeModal, toast, render, diary, trackWrite };
 const backups = createBackupUI({ ...ui, store, persist, getToday: () => today, resetFilters });
 const { showTrash, confirmDelete } = createTrashUI({ ...ui, store, persist });
 const { showDrafts, trackDraft, discardEditing } = createDraftUI({
@@ -880,8 +888,14 @@ document.addEventListener('input', event => {
 
 await diary.start();
 if (!diary.storageError) await showDrafts(true);
-diary.pruneTrash();
+window.addEventListener('nyrok:check-update', event => {
+  event.detail.reason = saving || pendingWrites ? 'Дождитесь завершения записи и повторите обновление.'
+    : activeEditor ? 'Сохраните изменения или оставьте черновик и закройте редактор.'
+    : document.querySelector('dialog[open]') ? 'Завершите работу в открытом окне и повторите обновление.'
+    : '';
+});
+trackWrite(diary.pruneTrash());
 setInterval(() => {
   const now = dateKey();
-  if (now !== today) { today = now; render(); diary.pruneTrash(); }
+  if (now !== today) { today = now; render(); trackWrite(diary.pruneTrash()); }
 }, 30000);

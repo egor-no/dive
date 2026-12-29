@@ -2,7 +2,7 @@ import { totalDistance } from './domain.js';
 import { TRASH_DAYS } from './workout-trash.js';
 import { dateLabel, distanceLabel, esc, icon, plural, showError } from './ui.js';
 
-export function createTrashUI({ store, diary, persist, modalRoot, openModal, closeModal, render, toast }) {
+export function createTrashUI({ store, diary, persist, modalRoot, openModal, closeModal, render, toast, trackWrite }) {
   function confirmDelete(w) {
     const id = w.id;
     openModal('Удалить тренировку?', `<p class="modal-subtitle">${dateLabel(w.date)} · ${distanceLabel(totalDistance(w))}. Эта запись исчезнет из дневника и статистики.${diary.demo ? '' : ` В течение ${TRASH_DAYS} дней её можно восстановить из корзины в разделе «Ваши данные».`}</p><div id="delete-error" class="form-error" role="alert" hidden></div><div class="modal-actions"><button class="button secondary" data-action="detail" data-id="${esc(id)}">Оставить</button><button class="button danger" id="confirm-delete">${icon('trash')}Удалить запись</button></div>`);
@@ -63,8 +63,8 @@ export function createTrashUI({ store, diary, persist, modalRoot, openModal, clo
     confirm.addEventListener('click', async () => {
       confirm.disabled = true;
       try {
-        if (trashId) await store.purgeWorkout(trashId);
-        else await store.clearTrash(entries.map(entry => entry.trashId));
+        if (trashId) await trackWrite(store.purgeWorkout(trashId));
+        else await trackWrite(store.clearTrash(entries.map(entry => entry.trashId)));
         if (confirm.isConnected) await showTrash();
       } catch (reason) { showError(error, reason); }
     });
