@@ -2,6 +2,7 @@ import { parseBackup, totalDistance } from './domain.js';
 import { BackupCompatibilityError, measureDiary } from './storage.js';
 import { ARCHIVE_BYTES, MIB, MAX_BACKUP_MIB, SNAPSHOT_LIMIT, SNAPSHOT_BYTES, archiveWarning, checkBackupSize, checkDiaryLimits, diaryWarning } from './storage-limits.js';
 import { TRASH_DAYS } from './workout-trash.js';
+import { showDeviceSettings } from './pwa-settings.js';
 import { dateLabel, distanceLabel, esc, icon, number, plural, showError } from './ui.js';
 
 function importSummary(entries) {
@@ -75,11 +76,16 @@ export function createBackupUI({ store, diary, persist, modalRoot, openModal, cl
       ${recovery && store.getPreMigrationSource() !== null ? `<div class="settings-item"><div><h3>Копия до переноса</h3><p>Проверим копию и убедимся, что база пуста.</p></div><button class="button secondary small" id="recover-local">Проверить копию</button></div>` : ''}
       <div class="settings-item"><div><h3>Восстановление из файла</h3><p>JSON до ${MAX_BACKUP_MIB} МиБ. ${recovery ? 'Восстановление возможно только в пустую или отсутствующую базу.' : 'Перед заменой покажем состав копии.'}</p></div><button class="button secondary small" data-action="choose-import" ${diary.demo ? 'disabled' : ''}>${icon('upload')}${recovery ? 'Выбрать файл' : 'Импорт'}</button><input id="import-file" type="file" accept=".json,application/json" hidden></div>
       <div id="import-error" class="form-error" role="alert" hidden></div>
+      <div class="settings-item" id="device-storage"><div><h3>Хранилище браузера</h3>
+        <p role="status">Проверяем режим хранения…</p><p class="site-usage"></p></div>
+        <button type="button" class="button secondary small" hidden>Запросить защиту</button></div>
+      <div id="install-options"></div>
       ${diary.demo ? '' : `<div class="settings-item"><div><h3>Снимки дневника</h3><p>Сохраняются на этом устройстве перед импортом и восстановлением.</p></div><button class="button secondary small" data-action="snapshots">Открыть</button></div>`}
       ${diary.demo ? '' : `<div class="settings-item"><div><h3>Черновики</h3><p>Незавершённые тренировки и результаты на этом устройстве.</p></div><button class="button secondary small" data-action="drafts">${icon('edit')}Открыть</button></div>
       <div class="settings-item"><div><h3>Корзина</h3><p>Удалённые тренировки хранятся ${TRASH_DAYS} дней.</p></div><button class="button secondary small" data-action="trash">${icon('trash')}Открыть</button></div>`}
       <div class="settings-item"><div><h3>Посмотреть пример</h3><p>Знакомство с заполненным дневником.<br>Ваши записи останутся на месте.</p></div><button class="button secondary small" data-action="${diary.demo ? 'demo-off' : 'demo-on'}">${diary.demo ? 'Выйти' : 'Открыть'}</button></div>
       <div class="settings-footnote"><strong>Как считаем регулярность</strong><p>Если вы плавали хотя бы в два разных дня, мы считаем средний интервал между днями тренировок за всю историю и округляем его вверх до целого дня. Напоминание появляется, когда с последней тренировки прошло столько дней или больше.</p><p>Нырок · версия 1.0 · всё в вашем ритме</p></div>`);
+    showDeviceSettings();
     const errorBox = document.querySelector('#import-error');
     async function previewRecovery(text, size, name) {
       const preview = await store.previewRecovery(text);

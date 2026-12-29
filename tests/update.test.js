@@ -34,7 +34,9 @@ test.before(async () => {
     await appendFile(path('src/styles.css'), '\nbody{--test-build:' + label + '}\n');
     execFileSync(process.execPath, [path('scripts/build.mjs')]);
     dir.serve = (await import(pathToFileURL(path('scripts/server.mjs')))).serve;
-    dir.version = (await readFile(path('dist/sw.js'), 'utf8')).split('\n')[0];
+    const [version, integrity] = (await readFile(path('dist/sw.js'), 'utf8')).split('\n');
+    dir.version = version;
+    dir.assets = JSON.parse(integrity.slice('const INTEGRITY = '.length, -1));
   }
   assert.notEqual(builds.A.version, builds.B.version);
 });
@@ -42,9 +44,16 @@ test.after(async () => {
   for (const dir of Object.values(builds)) await dir.dispose();
 });
 
-async function setup(t) {
+async function setup(t, { importFirst = false } = {}) {
   let release = 'A', fault = '', hit = false;
+  let finishImport;
+  const imported = new Promise(resolve => { finishImport = resolve; });
+  const methods = new Set();
   const page = await sandbox(t, browser, (req, res, prod) => {
+    methods.add(req.method);
+    if (importFirst && req.url === '/src/rhythm-today.webp' && req.headers['sec-fetch-dest'] === 'empty') {
+      return imported.then(() => builds[release].serve(req, res, prod));
+    }
     if (fault && req.url === '/src/styles.css' && req.headers['sec-fetch-dest'] === 'empty') {
       hit = true;
       if (fault === 'interrupt') return res.destroy();
@@ -52,8 +61,23 @@ async function setup(t) {
     }
     return builds[release].serve(req, res, prod);
   });
-  await page.run(text => localStorage.setItem('nyrok.workouts.v1', text), raw);
+  if (!importFirst) await page.run(text => localStorage.setItem('nyrok.workouts.v1', text), raw);
   await page.open({ controlled: false });
+  if (importFirst) {
+    await page.run(text => {
+      document.querySelector('[data-action="settings"]').click();
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([text], 'synthetic.json', { type: 'application/json' }));
+      const file = document.querySelector('#import-file');
+      file.files = transfer.files;
+      file.dispatchEvent(new Event('change'));
+    }, raw);
+    await page.until('!!document.querySelector("#confirm-import")', 'preview v4');
+    await page.run(() => { document.querySelector('#confirm-import').click(); });
+    await page.until('!document.querySelector("#confirm-import") && document.querySelectorAll(".workout-title-button").length === 2', 'import v4');
+    assert.equal(await page.run(async () => !!(await navigator.serviceWorker.getRegistration())?.active), false);
+    finishImport();
+  }
   await page.until('(async () => (await navigator.serviceWorker.getRegistration())?.active?.state === "activated")()', 'install A');
   await checkVersion(page, 'A');
   assert.equal(await page.run(() => !!document.querySelector('#apply-update')), false);
@@ -61,6 +85,7 @@ async function setup(t) {
   await page.open();
   await checkVersion(page, 'A');
   return Object.assign(page, {
+    methods,
     publish(error) { release = 'B'; fault = error; },
     interruptedUpdate: () => hit,
   });
@@ -100,6 +125,117 @@ async function onReturn(page) {
 }
 const prompt = '!!document.querySelector("#apply-update")';
 const apply = page => page.run(() => { document.querySelector('#apply-update').click(); });
+
+async function cachedAssets() {
+  const names = await caches.keys();
+  if (names.length !== 1) throw Error('Unexpected cache count');
+  const cache = await caches.open(names[0]);
+  const hashes = {};
+  for (const request of await cache.keys()) {
+    const url = new URL(request.url);
+    if (request.method !== 'GET' || url.href !== origin + url.pathname) throw Error('Unexpected cache key');
+    const response = await cache.match(request);
+    const digest = await crypto.subtle.digest('SHA-256', await response.arrayBuffer());
+    hashes[url.pathname] = 'sha256-' + btoa(String.fromCharCode(...new Uint8Array(digest)));
+  }
+  return hashes;
+}
+
+async function userStorage() {
+  const image = { local: Object.entries(localStorage).sort(), databases: {} };
+  for (const { name, version } of await indexedDB.databases()) {
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open(name, version);
+      request.onupgradeneeded = () => request.transaction.abort();
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      const read = req => new Promise((resolve, reject) => {
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      const stores = [...db.objectStoreNames];
+      const tx = db.transaction(stores, 'readonly');
+      const records = await Promise.all(stores.map(async key => {
+        const store = tx.objectStore(key);
+        return [key, await Promise.all([read(store.getAllKeys()), read(store.getAll())])];
+      }));
+      image.databases[name] = { version, records };
+    } finally { db.close(); }
+  }
+  return image;
+}
+
+test('PWA lifecycle: import, offline edits, restart, update, offline export and privacy', isolated, async t => {
+  const page = await setup(t, { importFirst: true });
+  const expected = JSON.parse(raw);
+  const checkExport = async () => {
+    const actual = await page.run(exportDiary);
+    assert.deepEqual(actual, { ...expected, exportedAt: actual.exportedAt });
+  };
+  await checkExport();
+  await page.offline(true);
+  await page.stopServer();
+  await page.run(() => {
+    document.querySelector('.workout-title-button[data-id="z"]').click();
+    document.querySelector('[data-action="edit"]').click();
+    const title = document.querySelector('[name="title"]');
+    title.value = 'Offline 6.7';
+    title.dispatchEvent(new Event('input', { bubbles: true }));
+    document.querySelector('#workout-form [type="submit"]').click();
+  });
+  await page.until('document.querySelector(".workout-title-button[data-id=z]")?.textContent === "Offline 6.7"', 'edit offline');
+  expected.workouts[0].title = 'Offline 6.7';
+  await page.run(() => { document.querySelector('.exercise-disclosure[data-id="z"]').open = true; });
+  await page.until('!!document.querySelector("[data-action=quick-results][data-exercise-id=a]")', 'open results');
+  await page.run(() => {
+    document.querySelector('[data-action="quick-results"][data-exercise-id="a"]').click();
+    const time = document.querySelector('[name="result-time"]');
+    time.value = '57.12';
+    time.dispatchEvent(new Event('input', { bubbles: true }));
+    document.querySelector('#quick-results-form [type="submit"]').click();
+  });
+  await page.until('!document.querySelector("dialog[open]")', 'save result');
+  expected.workouts[0].blocks[0].exercises[1].results[0].timeCs = 5712;
+  await checkExport();
+  await page.restart();
+  await page.open();
+  await checkVersion(page, 'A');
+  await checkExport();
+  assert.deepEqual(await page.run(cachedAssets), builds.A.assets);
+  const before = await page.run(userStorage);
+  assert.ok(before.local.length && Object.keys(before.databases).length);
+
+  await page.offline(true);
+  page.publish();
+  await page.startServer();
+  await page.offline(false);
+  await onReturn(page);
+  await page.until(prompt, 'update after reconnect');
+  await checkVersion(page, 'A');
+  await apply(page);
+  await checkVersion(page, 'B');
+  await page.until('(async () => (await caches.keys()).length === 1)()', 'only release B');
+  assert.deepEqual(await page.run(userStorage), before);
+  await page.stopServer();
+  await page.restart();
+  await page.open();
+  await checkVersion(page, 'B');
+  await checkExport();
+  assert.deepEqual(await page.run(cachedAssets), builds.B.assets);
+
+  const base = await page.run(() => location.origin);
+  const allowed = new Set(['/sw.js', ...Object.keys(builds.B.assets)]);
+  assert.deepEqual([...page.methods], ['GET']);
+  for (const path of page.requests) assert.ok(allowed.has(path), path);
+  assert.ok(page.traffic.length > 0);
+  for (const { url, method, hasPostData } of page.traffic) {
+    const request = new URL(url);
+    assert.equal(request.origin, base);
+    assert.ok(allowed.has(request.pathname) && !request.search && method === 'GET' && !hasPostData, url);
+  }
+});
 
 test('PWA update: first install, return, defer, startup, confirm once, unchanged v4 and offline restart', isolated, async t => {
   const page = await setup(t);

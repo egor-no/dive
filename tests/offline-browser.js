@@ -11,7 +11,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { serve } from '../scripts/server.mjs';
 import { pageGuard, temporaryProfile, testOrigin } from './browser-sandbox.js';
 
-async function launch(browser, profile) {
+async function launch(browser, profile, traffic) {
   await profile.verify();
   const file = join(profile.path, 'DevToolsActivePort');
   const previous = await readFile(file, 'utf8').catch(() => '');
@@ -52,6 +52,11 @@ async function launch(browser, profile) {
     socket = new WebSocket(endpoint);
     socket.addEventListener('message', event => {
       const msg = JSON.parse(event.data);
+      if (msg.method === 'Network.requestWillBeSent') {
+        const { url, method, hasPostData } = msg.params.request;
+        if (!/^(blob|data):/.test(url)) traffic.push({ url, method, hasPostData });
+      }
+      if (msg.method === 'Network.webSocketCreated') traffic.push({ url: msg.params.url, method: 'WS' });
       pending.get(msg.id)?.(msg);
     });
     await once(socket, 'open', { signal: AbortSignal.timeout(5000) });
@@ -89,6 +94,7 @@ export async function sandbox(t, browser, serveStatic = serve) {
   const token = randomUUID();
   const entry = '/?run=' + token;
   const requests = [];
+  const traffic = [];
   let origin, port, instance, tab, send, verified = false, interrupt = false, interrupted = false;
   const server = createServer((req, res) => {
     if ('http://' + req.headers.host !== origin || req.socket.remoteAddress !== '127.0.0.1') return res.writeHead(403).end();
@@ -153,7 +159,7 @@ export async function sandbox(t, browser, serveStatic = serve) {
     throw new Error('Timeout: ' + label + ' ' + await evaluate('document.body?.innerText?.slice(0,180)'));
   }
   await startServer();
-  instance = await launch(browser, profile);
+  instance = await launch(browser, profile, traffic);
   await newTab();
   await send('Page.navigate', { url: origin + entry });
   await until('document.title === "Sandbox"', 'bootstrap');
@@ -161,8 +167,28 @@ export async function sandbox(t, browser, serveStatic = serve) {
   await evaluate(pageGuard(origin, token));
   assert.equal(await evaluate('(async()=>localStorage.length + (await indexedDB.databases()).length + (await caches.keys()).length + (await navigator.serviceWorker.getRegistrations()).length)()'), 0);
   verified = true;
+  traffic.length = 0; // Exclude the sandbox bootstrap URL and its private token.
   return {
-    requests, startServer, stopServer, newTab,
+    requests, traffic, startServer, stopServer, newTab,
+    async suppressInstallPrompt() {
+      await proof();
+      await send('Page.enable');
+      await send('Page.addScriptToEvaluateOnNewDocument', {
+        source: `if (location.origin === ${JSON.stringify(origin)}) {
+          window.promptSuppressed = true;
+          window.addEventListener('beforeinstallprompt', event => {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+          }, true);
+        }`,
+      });
+    },
+    async installationInfo() {
+      await proof();
+      const { installabilityErrors } = await send('Page.getInstallabilityErrors');
+      const { url, errors } = await send('Page.getAppManifest');
+      return { url, errors, installabilityErrors };
+    },
     async secondTab() {
       await proof();
       const original = { tab, send };
@@ -187,7 +213,7 @@ export async function sandbox(t, browser, serveStatic = serve) {
       await instance.close();
       instance = null;
       tab = null;
-      instance = await launch(browser, profile);
+      instance = await launch(browser, profile, traffic);
       await newTab();
       await proof();
     },
