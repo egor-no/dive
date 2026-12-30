@@ -3,6 +3,7 @@ import { BackupCompatibilityError, measureDiary } from './storage.js';
 import { ARCHIVE_BYTES, MIB, MAX_BACKUP_MIB, SNAPSHOT_LIMIT, SNAPSHOT_BYTES, archiveWarning, checkBackupSize, checkDiaryLimits, diaryWarning } from './storage-limits.js';
 import { TRASH_DAYS } from './workout-trash.js';
 import { showDeviceSettings } from './pwa-settings.js';
+import { help, privacy } from './guide.js';
 import { dateLabel, distanceLabel, esc, icon, number, plural, showError } from './ui.js';
 
 function importSummary(entries) {
@@ -68,10 +69,20 @@ export function createBackupUI({ store, diary, persist, modalRoot, openModal, cl
     }
   }
 
+  function showGuide(title, content) {
+    openModal(title, `<button type="button" class="text-link guide-back" data-action="settings">← К настройкам</button>
+      ${content}
+      <div class="modal-actions"><button type="button" class="button secondary small" data-action="settings">Вернуться к настройкам</button></div>`, true);
+  }
+
   function showSettings() {
     const recovery = diary.storageError && store.migrated && !diary.demo;
     openModal('Ваши данные', `<p class="modal-subtitle">Личный дневник остаётся личным.</p>
       <div class="privacy-note">${icon('shield')}<div><strong>Дневник хранится в этом браузере</strong><p>Без аккаунта и облака. При очистке данных браузера можно потерять дневник. Регулярно сохраняйте резервную копию.</p></div></div>
+      <nav class="guide-links" aria-label="Справочные материалы">
+        <button type="button" class="text-link" id="open-help">Помощь</button>
+        <button type="button" class="text-link" id="open-privacy">Политика конфиденциальности</button>
+      </nav>
       <div data-backup-controls="settings">${backupControls(false)}</div>
       ${recovery && store.getPreMigrationSource() !== null ? `<div class="settings-item"><div><h3>Копия до переноса</h3><p>Проверим копию и убедимся, что база пуста.</p></div><button class="button secondary small" id="recover-local">Проверить копию</button></div>` : ''}
       <div class="settings-item"><div><h3>Восстановление из файла</h3><p>JSON до ${MAX_BACKUP_MIB} МиБ. ${recovery ? 'Восстановление возможно только в пустую или отсутствующую базу.' : 'Перед заменой покажем состав копии.'}</p></div><button class="button secondary small" data-action="choose-import" ${diary.demo ? 'disabled' : ''}>${icon('upload')}${recovery ? 'Выбрать файл' : 'Импорт'}</button><input id="import-file" type="file" accept=".json,application/json" hidden></div>
@@ -88,6 +99,8 @@ export function createBackupUI({ store, diary, persist, modalRoot, openModal, cl
       <div class="settings-item"><div><h3>Посмотреть пример</h3><p>Знакомство с заполненным дневником.<br>Ваши записи останутся на месте.</p></div><button class="button secondary small" data-action="${diary.demo ? 'demo-off' : 'demo-on'}">${diary.demo ? 'Выйти' : 'Открыть'}</button></div>
       <div class="settings-footnote"><strong>Как считаем регулярность</strong><p>Если вы плавали хотя бы в два разных дня, мы считаем средний интервал между днями тренировок за всю историю и округляем его вверх до целого дня. Напоминание появляется, когда с последней тренировки прошло столько дней или больше.</p><p>Нырок · версия 1.0 · всё в вашем ритме</p></div>`);
     showDeviceSettings();
+    document.querySelector('#open-help').onclick = () => showGuide('Помощь', help);
+    document.querySelector('#open-privacy').onclick = () => showGuide('Политика конфиденциальности', privacy);
     const errorBox = document.querySelector('#import-error');
     async function previewRecovery(text, size, name) {
       const preview = await store.previewRecovery(text);

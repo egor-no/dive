@@ -22,6 +22,42 @@ async function install(page) {
   assert.deepEqual(page.requests.filter(path => path !== '/sw.js'), []);
 }
 
+test('Offline help and privacy after a restart on desktop and mobile', isolated, async t => {
+  const page = await sandbox(t, browser);
+  await page.run(text => localStorage.setItem('nyrok.workouts.v1', text), source);
+  await install(page);
+  await page.stopServer();
+  await page.restart();
+  await page.open();
+  assert.ok(await page.run(async () => !!(await caches.match('/src/guide.js'))));
+  for (const width of [1280, 390, 320]) {
+    await page.viewport(width, 800, width < 600);
+    const result = await page.run(async () => {
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      const find = selector => document.querySelector(selector);
+      const click = selector => find(selector).click();
+      const fits = () => find('dialog').scrollWidth <= find('dialog').clientWidth + 1;
+      click(innerWidth < 600 ? '.mobile-nav [data-action=settings]' : '.sidebar [data-action=settings]');
+      const links = [...document.querySelectorAll('.guide-links button')].every(b => b.offsetWidth > 0);
+      click('#open-help');
+      const topics = [...document.querySelectorAll('#user-help details')];
+      for (const topic of topics) if (!topic.open) topic.querySelector('summary').click();
+      const help = find('#modal-title').textContent === 'Помощь' && topics.length === 9 &&
+        topics.every(topic => topic.querySelector('p').offsetHeight > 0) && fits();
+      click('.guide-back');
+      click('#open-privacy');
+      const policy = find('#modal-title').textContent === 'Политика конфиденциальности' &&
+        find('#privacy-policy').innerText.includes('Файлы JSON не зашифрованы') && fits();
+      click('dialog .modal-actions [data-action=settings]');
+      const returned = !!find('#open-help');
+      click('dialog [data-action=close-modal]');
+      return { width: innerWidth, links, help, policy, returned, closed: !find('dialog[open]') };
+    });
+    assert.deepEqual(result, { width, links:true, help:true, policy:true, returned:true, closed:true });
+  }
+  assert.equal(await page.run(() => localStorage.getItem('nyrok.workouts.v1')), source);
+});
+
 test('Cold start, interrupted installation and a lost static module', isolated, async t => {
   const page = await sandbox(t, browser);
   await page.run(text => localStorage.setItem('nyrok.workouts.v1', text), source);

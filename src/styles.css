@@ -58,6 +58,17 @@ body {
 .workout-symbol.timed { background:#EEDCD0; color:#9C4537; }
 .modal { background:var(--paper); border-color:var(--line); border-radius:8px; box-shadow:0 20px 70px #203B4D25; }
 .modal-heading .icon-button { background:#E4E5DA; }
+.guide-links { display:flex; flex-wrap:wrap; gap:0 24px; border-bottom:1px solid var(--line); padding:6px 0; }
+.guide-links .text-link, .text-link.guide-back { min-height:44px; font-size:13px; text-align:left; }
+.modal:has(.journal-guide) .modal-heading h2 { font-size:clamp(19px,4vw,26px); overflow-wrap:anywhere; }
+.journal-guide { font-size:15px; line-height:1.6; overflow-wrap:anywhere; }
+.journal-guide>p:first-child { margin-bottom:16px; color:var(--slate); }
+.journal-guide details, .journal-guide h3 { border-top:1px solid var(--line); }
+.journal-guide h3, .journal-guide summary { font:600 18px/1.35 var(--display); padding:15px 0; }
+.journal-guide summary { cursor:pointer; }
+.journal-guide summary::marker { color:var(--coral); }
+.journal-guide p { margin-bottom:12px; }
+.journal-guide p:last-child { margin-bottom:18px; }
 .import-summary.import-comparison { grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start; gap:16px; margin:15px 0 9px; padding:16px; border-radius:5px; background:var(--blue-light); font-size:12px; line-height:1.6; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
 .import-comparison h3 { margin-bottom:7px; font-size:14px; }
 .import-comparison strong { font-size:18px; font-weight:650; }
