@@ -190,6 +190,35 @@ button:focus-visible,a:focus-visible,summary:focus-visible { outline-color:var(-
 
 /* Overview composition: compact controls with freely placed, non-interactive artwork. */
 .journal-page { padding-top:27px; }
+.sidebar:has(+main .welcome) :is(.sidebar-note,.sidebar-add) { visibility:hidden; }
+.welcome { max-width:1080px; margin:clamp(12px,5vh,65px) auto; }
+.welcome-top,.welcome-actions,.welcome-storage { display:flex; align-items:center; gap:16px; }
+.welcome-top { justify-content:space-between; border-bottom:1px solid var(--line); padding-bottom:15px; }
+.welcome-top .journal-label { color:var(--slate); line-height:1.6; }
+.welcome-top button { flex-shrink:0; }
+.welcome-story { display:grid; grid-template-columns:1.1fr 1fr; align-items:center; gap:18px; margin:clamp(28px,6vh,72px) 0 32px; }
+.welcome-story h1 { font:700 clamp(34px,3.8vw,62px)/1.12 "Segoe UI",Arial,sans-serif; letter-spacing:-.045em; }
+.welcome-story em { font-family:var(--display); color:var(--coral); }
+.welcome-story p { max-width:420px; margin-top:20px; font-size:16px; line-height:1.65; color:var(--slate); }
+.welcome img { max-width:100%; height:auto; mix-blend-mode:multiply; }
+.welcome-actions { flex-wrap:wrap; gap:12px 16px; }
+.welcome-actions .primary { background:#B84D3B; color:#FFF9EB; }
+.welcome-actions .primary:hover { background:#9E3F30; }
+.welcome-actions .text-link { padding:12px 4px; }
+.welcome-storage { margin-top:32px; border-top:1px solid var(--line); padding-top:18px; }
+.welcome-storage img { width:90px; flex-shrink:0; }
+.welcome-storage p { max-width:540px; color:var(--slate); font-size:13px; line-height:1.6; }
+.welcome-storage strong { color:var(--ink); }
+@media(max-width:760px) {
+  .welcome { margin:0 auto; }
+  .welcome-story { grid-template-columns:1fr; gap:10px; margin:18px 0; }
+  .welcome-story img { grid-row:1; width:min(68%,270px); justify-self:center; }
+  .welcome-story p { margin-top:12px; font-size:14px; }
+  .welcome-actions { display:grid; gap:9px; }
+  .welcome-actions button { justify-content:center; white-space:normal; }
+  .welcome-storage { margin-top:14px; }
+  .welcome-storage img { display:none; }
+}
 .journal-header { position:relative; }
 .journal-hero { display:grid; grid-template-columns:minmax(0,1.2fr) minmax(150px,1fr) auto; align-items:center; gap:22px; padding:4px 0 22px; }
 .journal-hero-copy { min-width:0; }

@@ -171,6 +171,16 @@ export async function sandbox(t, browser, serveStatic = serve) {
   traffic.length = 0; // Exclude the sandbox bootstrap URL and its private token.
   return {
     requests, traffic, startServer, stopServer, newTab,
+    async viewport(width, height, mobile = false) {
+      await proof();
+      await send('Emulation.setDeviceMetricsOverride', { width, height, mobile, deviceScaleFactor: 1 });
+    },
+    async screenshot() {
+      await proof();
+      assert.equal(await evaluate('location.origin'), origin);
+      const { data } = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
+      return Buffer.from(data, 'base64');
+    },
     async suppressInstallPrompt() {
       await proof();
       await send('Page.enable');

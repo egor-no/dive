@@ -70,7 +70,16 @@ function notifySaved(message, notices, warning) {
   if (notices.length) recordNotifier.show(notices);
 }
 const store = createDiaryStore();
+const welcomeKey = 'nyrok.welcome.done';
+let welcomePending = false;
 const diary = createDiarySession(store, ({ initial }) => {
+  // A missing diary key after a successful read is distinct from a saved
+  // empty diary (including one whose last workout was deleted).
+  if (diary.storageError || diary.revision !== null || diary.realWorkouts.length) welcomePending = false;
+  else if (initial) {
+    try { welcomePending = localStorage.getItem(welcomeKey) !== '1'; }
+    catch { welcomePending = false; }
+  }
   render();
   if (initial) return;
   backups.refreshBackupControls();
@@ -178,6 +187,7 @@ function render({ revealWorkoutId } = {}) {
   const isReport = view === 'month' || view === 'year';
   const activeNav = view === 'achievements' || isReport ? 'stats' : view;
   const readOnlyMessage = diary.readOnlyMessage;
+  const welcome = view === 'dashboard' && welcomePending && diary.revision === null && !diary.demo && !diary.storageError;
   app.innerHTML = `
     <a class="skip-link" href="#main">К содержимому</a>
     <aside class="sidebar">
@@ -195,8 +205,8 @@ function render({ revealWorkoutId } = {}) {
       ${diary.warning ? `<div class="error-banner" role="status">${esc(diary.warning)} <button data-action="settings">Открыть данные</button></div>` : ''}
       ${legacyResultsNotice(diary.workouts)}
       ${activeNav !== view ? `<a class="text-link achievements-back" href="#stats">${icon('left')}К статистике</a>` : ''}
-      ${view === 'dashboard' ? journalHeader() : `<header class="page-header"><div><p class="eyebrow">${titles[view][0]}</p><h1>${titles[view][1]}<span class="title-dot">.</span></h1><p class="header-date">${view === 'diary' ? 'Место для больших дистанций и маленьких побед.' : view === 'achievements' ? 'Ваши лучшие результаты за всю историю, по сегодняшний день.' : view === 'month' ? 'Соберите пройденный путь в одну историю.' : view === 'year' ? 'Ваши дистанции и личные рекорды за календарный год.' : 'Замечайте изменения, наслаждайтесь процессом.'}</p></div>${isReport ? '' : `<button class="button primary" data-action="add">${icon('plus')}<span>Добавить тренировку</span></button>`}</header>`}
-      ${view === 'dashboard' ? dashboard(stats, rhythm) : view === 'diary' ? diaryPage(list.html) : view === 'achievements' ? achievements() : view === 'month' ? monthSummaryPage(diary.realWorkouts, Boolean(diary.storageError)) : view === 'year' ? yearSummaryPage(diary.realWorkouts, reportYear, today) : statistics()}
+      ${view === 'dashboard' ? (welcome ? welcomePanel() : journalHeader()) : `<header class="page-header"><div><p class="eyebrow">${titles[view][0]}</p><h1>${titles[view][1]}<span class="title-dot">.</span></h1><p class="header-date">${view === 'diary' ? 'Место для больших дистанций и маленьких побед.' : view === 'achievements' ? 'Ваши лучшие результаты за всю историю, по сегодняшний день.' : view === 'month' ? 'Соберите пройденный путь в одну историю.' : view === 'year' ? 'Ваши дистанции и личные рекорды за календарный год.' : 'Замечайте изменения, наслаждайтесь процессом.'}</p></div>${isReport ? '' : `<button class="button primary" data-action="add">${icon('plus')}<span>Добавить тренировку</span></button>`}</header>`}
+      ${view === 'dashboard' ? (welcome ? '' : dashboard(stats, rhythm)) : view === 'diary' ? diaryPage(list.html) : view === 'achievements' ? achievements() : view === 'month' ? monthSummaryPage(diary.realWorkouts, Boolean(diary.storageError)) : view === 'year' ? yearSummaryPage(diary.realWorkouts, reportYear, today) : statistics()}
       <footer class="page-footer"><span>НЫРОК <span class="footer-dot">•</span> В своём ритме</span><span>${icon('shield')} Только вы и ваша история</span></footer>
     </main>
     <nav class="mobile-nav" aria-label="Мобильная навигация">${nav.map(([key, symbol, label]) => `<a href="#${key}" class="${activeNav === key ? 'active' : ''}" ${activeNav === key ? `aria-current="${view === key ? 'page' : 'location'}"` : ''}>${icon(symbol)}${label}</a>`).join('')}<button data-action="settings">${icon('settings')}Данные</button></nav>`;
@@ -209,6 +219,25 @@ function render({ revealWorkoutId } = {}) {
     mount(app, { getWorkouts: () => diary.realWorkouts, getStorageError: () => diary.storageError, render, openModal, toast });
   }
 }
+function welcomePanel() {
+  return `<section class="welcome" aria-labelledby="welcome-title">
+    <div class="welcome-top"><p class="journal-label">Нырок · Личный дневник плавания</p>
+      <button class="text-link" data-welcome data-action="skip-welcome">Пропустить ${icon('arrow')}</button></div>
+    <div class="welcome-story">
+      <div><h1 id="welcome-title">Не быстрее других.<br><em>Ближе к себе.</em></h1>
+        <p>Записывайте тренировки, следите за регулярностью, сравнивайте результаты и отмечайте личные рекорды.</p></div>
+      <img src="/src/hero-swim.png" width="523" height="291" alt="">
+    </div>
+    <div class="welcome-actions">
+      <button class="button primary" data-welcome data-action="add">${icon('plus')}Записать первую тренировку</button>
+      <button class="button secondary" data-welcome data-action="demo-on">${icon('book')}Посмотреть демодневник</button>
+      <button class="text-link" data-welcome data-action="choose-import">${icon('upload')}Восстановить дневник из JSON</button>
+    </div>
+    <div class="welcome-storage"><img src="/src/month-water.png" width="430" height="290" alt="">
+      <p><strong>Регистрация не нужна.</strong> Дневник хранится в этом браузере на вашем устройстве. Периодически скачивайте резервную копию в разделе «Ваши данные».</p></div>
+  </section>`;
+}
+
 function journalHeader() {
   return `<header class="journal-header">
     <div class="journal-hero">
@@ -822,6 +851,15 @@ document.addEventListener('click', async event => {
   if (!target || target.disabled) return;
   const action = target.dataset.action;
   const id = target.dataset.id;
+  if (target.dataset.welcome !== undefined) {
+    welcomePending = false;
+    try { localStorage.setItem(welcomeKey, '1'); }
+    catch { /* Keep the choice for the current session if storage is full. */ }
+    if (action !== 'demo-on') render();
+    if (action === 'skip-welcome') return document.querySelector('#main').focus();
+    if (action === 'add') return showForm(null, today);
+    if (action === 'choose-import') backups.showSettings();
+  }
   if (action === 'add' || action === 'add-timed') showCreateChoice(today, action === 'add-timed');
   else if (action === 'add-date') showCreateChoice(target.dataset.date);
   else if (action === 'copy-template') {
