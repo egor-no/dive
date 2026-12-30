@@ -46,7 +46,7 @@ async function runBrowserCases(t, suite, group = 'cases') {
   }
   const app = await readFile(new URL(production ? '../dist/index.html' : '../index.html', import.meta.url));
   const assets = production ? ['/', '/manifest.webmanifest', '/favicon.svg',
-    ...(await readdir(new URL('../src/', import.meta.url))).filter(name => /\.(js|css|png|svg|webp)$/.test(name)).map(name => '/src/' + name)] : [];
+    ...(await readdir(new URL('../dist/src/', import.meta.url))).map(name => '/src/' + name)] : [];
   if (suite === 'recovery-restart') modules.set('/stable-v4.json', await readFile(new URL('./stable-v4.json', import.meta.url)));
   const caseFilter = JSON.stringify(process.env.NYROK_TEST_CASE || '').replaceAll('<', '\\u003c');
   // Hold the page load until the tests finish so --dump-dom exits by itself,
