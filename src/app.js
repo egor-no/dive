@@ -329,18 +329,19 @@ function recordMarkers(entries) {
   return markers;
 }
 function workoutRow(w, markers, compact = false) {
-  const isTimed = compact && hasTimedResults(w);
+  const isTimed = hasTimedResults(w);
   const records = markers.get(w.id);
   const exerciseCount = exercisesOf(w).length;
   const duration = totalDuration(w);
   const distance = totalDistance(w);
   const title = esc(w.title || (w.style ? STYLES[w.style] : 'Тренировка'));
-  const record = records ? `<span class="record-marker" aria-label="Личный рекорд">${icon('trophy')}</span>` : '';
+  const marker = records ? `<span class="record-marker" aria-label="Личный рекорд">${icon('trophy')}</span>`
+    : !compact && isTimed ? `<span class="time-marker" role="img" title="Есть замеры времени" aria-label="Есть замеры времени">${icon('stopwatch')}</span>` : '';
   const share = !compact && !diary.demo && w.date === dateKey() && canShareWorkout(w) ? shareWorkoutButton(w.id) : '';
   const rowTag = compact ? 'button' : 'div';
   const row = `<${rowTag} class="workout-row ${compact ? 'compact' : ''}" data-action="detail" data-id="${esc(w.id)}">
     ${compact ? `<span class="workout-symbol ${isTimed ? 'timed' : ''}">${icon(isTimed ? 'clock' : 'wave')}</span>` : `<time class="entry-date" datetime="${esc(w.date)}" aria-label="${dateLabel(w.date, { day: 'numeric', month: 'long', year: 'numeric' })}"><span class="entry-day">${w.date.slice(8)}</span><span class="entry-date-caption"><span>${dateLabel(w.date, { month: 'short' }).replace('.', '')}</span><span>${dateLabel(w.date, { weekday: 'short' })}</span></span></time>`}
-    <span class="workout-description"><span class="workout-title">${compact ? title : `<button type="button" class="workout-title-button" data-action="detail" data-id="${esc(w.id)}">${title}</button>`}${compact ? record : record || share ? `<span class="workout-title-icons">${record}${share}</span>` : ''}</span><span class="workout-subtitle">${compact ? `${dateLabel(w.date)} · ` : ''}${exerciseCount} ${plural(exerciseCount, 'задание', 'задания', 'заданий')}</span>${!compact && w.comment ? `<span class="workout-comment">${esc(w.comment)}</span>` : ''}</span>
+    <span class="workout-description"><span class="workout-title">${compact ? title : `<button type="button" class="workout-title-button" data-action="detail" data-id="${esc(w.id)}">${title}</button>`}${compact ? marker : marker || share ? `<span class="workout-title-icons">${marker}${share}</span>` : ''}</span><span class="workout-subtitle">${compact ? `${dateLabel(w.date)} · ` : ''}${exerciseCount} ${plural(exerciseCount, 'задание', 'задания', 'заданий')}</span>${!compact && w.comment ? `<span class="workout-comment">${esc(w.comment)}</span>` : ''}</span>
     <span class="workout-numbers${!compact && distance === null ? ' unknown-distance' : ''}"><strong>${!compact && distance !== null ? `${number(distance)} <small>м</small>` : distanceLabel(distance)}</strong><span>${duration !== null ? `${formatCentiseconds(w.durationCs)} мин:сек` : 'В своём ритме'}</span></span>${icon('right', 'row-arrow')}</${rowTag}>`;
   if (compact) return row;
   const recordIds = records ? ` data-records="${esc([...records].join(' '))}"` : '';

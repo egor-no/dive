@@ -435,7 +435,9 @@ button:focus-visible,a:focus-visible,summary:focus-visible { outline-color:var(-
 .diary-page .workout-numbers>span { font-size:10px; line-height:1.5; color:var(--slate); overflow-wrap:anywhere; }
 .diary-page .unknown-distance strong { font-size:13px; font-weight:400; letter-spacing:0; color:var(--slate); }
 .diary-page .row-arrow { margin:0; color:var(--slate); width:16px; }
-.diary-page .record-marker { color:var(--coral); }
+.diary-page .record-marker, .diary-page .time-marker { color:var(--coral); }
+.time-marker { display:inline-flex; }
+.time-marker svg { width:14px; height:14px; }
 .diary-page .exercise-disclosure { padding:0 0 21px 140px; }
 .diary-page .exercise-disclosure>summary { font-size:11px; color:var(--slate); min-height:36px; padding:7px 0; }
 .diary-page .exercise-disclosure[open]>summary { color:var(--ink); }

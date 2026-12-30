@@ -11,7 +11,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { serve } from '../scripts/server.mjs';
 import { pageGuard, temporaryProfile, testOrigin } from './browser-sandbox.js';
 
-async function launch(browser, profile, traffic) {
+export async function launchTestBrowser(browser, profile, traffic = []) {
+  assert.ok(isAbsolute(browser));
   await profile.verify();
   const file = join(profile.path, 'DevToolsActivePort');
   const previous = await readFile(file, 'utf8').catch(() => '');
@@ -159,7 +160,7 @@ export async function sandbox(t, browser, serveStatic = serve) {
     throw new Error('Timeout: ' + label + ' ' + await evaluate('document.body?.innerText?.slice(0,180)'));
   }
   await startServer();
-  instance = await launch(browser, profile, traffic);
+  instance = await launchTestBrowser(browser, profile, traffic);
   await newTab();
   await send('Page.navigate', { url: origin + entry });
   await until('document.title === "Sandbox"', 'bootstrap');
@@ -213,7 +214,7 @@ export async function sandbox(t, browser, serveStatic = serve) {
       await instance.close();
       instance = null;
       tab = null;
-      instance = await launch(browser, profile, traffic);
+      instance = await launchTestBrowser(browser, profile, traffic);
       await newTab();
       await proof();
     },

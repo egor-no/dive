@@ -82,28 +82,63 @@ const MAX_EXERCISES = 512;
 const MAX_RESULTS = 1024;
 const MAX_EXECUTIONS = 10_000;
 
+// Additional work is bounded across the entire file, not multiplied by
+// MAX_WORKOUTS. Counts come only from the program, never from file metadata.
+export function historicalBudget() {
+  const extra = { blocks: 32, exercises: 64, results: 128, executions: 2000 };
+  const remaining = { ...extra };
+  const issues = [];
+  return {
+    issues,
+    reason: '',
+    inspect(blocks, index) {
+      const excess = new Map();
+      programCounts(blocks, {}, excess);
+      if (!excess.size) return;
+      const details = [];
+      for (const [key, { count, limit, label }] of excess) {
+        if (count - limit > remaining[key]) {
+          this.reason ||= `Превышен общий запас восстановления для всего файла. Сверх обычного лимита допускается до ${extra[key]} ${label}.`;
+        } else remaining[key] -= count - limit;
+        details.push({ count, limit, label });
+      }
+      issues.push({ index, details });
+    },
+  };
+}
+
 // Bound the whole workout, including combinations of small individual arrays.
 // Even 10 000 such workouts stay within exact integer distance and time sums.
-export function checkProgramComplexity(workout, version = 4, original = null) {
+export function checkProgramComplexity(workout, version = 4, original = null, history = null, index = 0) {
   if (version === 1) return;
   const blocks = version === 2 ? workout?.exercises : workout?.blocks;
   if (!Array.isArray(blocks)) return;
   if (version === 2) {
-    if (blocks.length > MAX_BLOCKS) throw new Error('В тренировке допустимо до 256 блоков.');
+    if (history && blocks.length > MAX_BLOCKS * 4) throw new Error('Слишком много заданий старого формата для безопасного просмотра.');
+    if (!history && blocks.length > MAX_BLOCKS) throw new Error('В тренировке допустимо до 256 блоков.');
     // Each legacy exercise becomes one single-swim block. Do not allow
     // array-to-string coercion in the old style lookup on external files.
     if (blocks.some(exercise => typeof exercise?.style !== 'string')) throw new Error('Выберите стиль плавания задания.');
     return;
   }
   if (Array.isArray(workout.legacy)) throw new Error('Некорректные сведения старой тренировки.');
+  if (history) return history.inspect(blocks, index);
   // Only an edit can use an already verified, persisted record as its baseline.
   const previous = original ? programCounts(original.blocks) : {};
   programCounts(blocks, previous);
 }
 
-function programCounts(blocks, previous) {
+function programCounts(blocks, previous, excess) {
   function check(key, count, limit, label) {
     if (!previous || count <= limit || count <= previous[key]) return;
+    if (excess) {
+      // Explicit rows allocate objects during validation. Repetitions do not.
+      if (key !== 'executions' && count > limit * 4) {
+        throw new Error(`Слишком много ${label} даже для безопасного просмотра (до ${limit * 4}).`);
+      }
+      excess.set(key, { count, limit, label });
+      return;
+    }
     if (previous[key] > limit) {
       throw new Error(`В этой тренировке уже превышен лимит ${label}. Можно оставить прежнее количество (${previous[key]}) или уменьшить его.`);
     }

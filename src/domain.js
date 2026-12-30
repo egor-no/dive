@@ -1,5 +1,5 @@
 import { byteLength, checkBackupSize, checkWorkoutCount } from './storage-limits.js';
-import { checkBackupText, checkProgramComplexity } from './backup-validation.js';
+import { checkBackupText, checkProgramComplexity, historicalBudget } from './backup-validation.js';
 export { MAX_WORKOUTS } from './storage-limits.js';
 
 export const STYLES = {
@@ -300,20 +300,59 @@ export function validateStoredWorkout(input, today, previous) {
 }
 
 export function parseBackup(value, today = dateKey(), { existing = false } = {}) {
+  return readBackup(value, today, existing);
+}
+
+// Optional defaults may be added by the validator, but a historical restore
+// must not silently trim fields, remap slots or discard unknown metadata.
+function keepsFields(source, restored) {
+  if (source === restored) return true;
+  if (!source || !restored || typeof source !== 'object' || typeof restored !== 'object') return false;
+  if (Array.isArray(source) && (!Array.isArray(restored) || source.length !== restored.length)) return false;
+  return Object.keys(source).every(key => Object.hasOwn(restored, key) && keepsFields(source[key], restored[key]));
+}
+
+export function inspectHistoricalBackup(value, today = dateKey()) {
+  const history = historicalBudget();
+  const workouts = readBackup(value, today, false, history);
+  const { issues, version } = history;
+  if (!issues.length) throw new Error('Превышений лимитов программы нет. Используйте обычный импорт JSON.');
+  let reason = history.reason;
+  if (!reason && history.changed) reason = 'Преобразование в текущий формат изменит исходные поля.';
+  if (!reason) {
+    // The emergency v4 export must still pass the same external file checks.
+    try { checkBackupText(backupJSON(workouts)); }
+    catch (error) { reason = error.message; }
+  }
+  return { workouts, issues, version, reason };
+}
+
+export function historicalWorkouts(text, today) {
+  const preview = inspectHistoricalBackup(text, today);
+  if (preview.reason) throw new Error(preview.reason);
+  return preview.workouts;
+}
+
+function readBackup(value, today, existing, history = null) {
   if (!existing) checkBackupText(value);
   let data;
   try { data = JSON.parse(value); } catch { throw new Error('Не удалось прочитать JSON. Выберите файл резервной копии.'); }
   if (!data || ![1, 2, 3, 4].includes(data.version) || !Array.isArray(data.workouts)) throw new Error('Неподдерживаемый формат. Нужна резервная копия Нырка версии 1, 2, 3 или 4.');
   if (!existing) checkWorkoutCount(data.workouts.length);
+  if (history) {
+    history.version = data.version;
+    history.changed = Object.keys(data).some(key => !['version', 'exportedAt', 'workouts'].includes(key));
+  }
   const ids = new Set();
   let migratedBytes = 0;
   return data.workouts.map((item, index) => {
     let workout;
     try {
-      if (!existing) checkProgramComplexity(item, data.version);
+      if (!existing) checkProgramComplexity(item, data.version, null, history, index);
       workout = data.version === 1 ? migrateLegacyWorkout(item, today) : data.version === 2 ? migrateV2Workout(item, today) : validateStoredWorkout(item, today);
       // v2 expands each exercise into a block. Stop before building a huge v4 export.
       if (!existing && data.version === 2) {
+        if (history) history.inspect(workout.blocks, index);
         migratedBytes += byteLength(JSON.stringify(workout, null, 2));
         checkBackupSize(migratedBytes, 'Размер копии после преобразования');
       }
@@ -321,7 +360,9 @@ export function parseBackup(value, today = dateKey(), { existing = false } = {})
     catch (error) { throw new Error(`Запись ${index + 1}: ${error.message}`); }
     if (ids.has(workout.id)) throw new Error(`В файле повторяется идентификатор записи ${index + 1}.`);
     ids.add(workout.id);
-    return { ...workout, blocks: workout.blocks.map(block => ({ ...block, exercises: block.exercises.map(normalizeLegacyResultMode) })) };
+    const normalized = { ...workout, blocks: workout.blocks.map(block => ({ ...block, exercises: block.exercises.map(normalizeLegacyResultMode) })) };
+    if (history && !keepsFields(item, normalized)) history.changed = true;
+    return normalized;
   });
 }
 export const backupJSON = (workouts, { compact = false } = {}) =>

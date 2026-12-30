@@ -1,5 +1,5 @@
 import { backupBlob, createWorkoutStore, DiaryReadError, measureDiary, MIGRATION_KEY, parseStoredWorkouts, readWorkouts, STORAGE_KEY, workoutLocks } from './storage.js';
-import { parseBackup } from './domain.js';
+import { historicalWorkouts, parseBackup } from './domain.js';
 import { checkDiaryLimits, diaryState } from './storage-limits.js';
 import { settleLocalTrash } from './workout-trash.js';
 import { copyDiaryToEmptyDatabase, createIndexedDBWorkoutStore, recoveryTarget } from './indexeddb-store.js';
@@ -56,7 +56,7 @@ export function createDiaryStore(options = {}) {
       try { return (options.getStorage ?? browserStorage)().getItem(STORAGE_KEY); }
       catch { return null; }
     },
-    async previewRecovery(fileText) {
+    async previewRecovery(fileText, { historical = false } = {}) {
       await select();
       const locks = (options.getLocks ?? workoutLocks)();
       if (!locks?.request) throw new Error('Для безопасного восстановления необходимы Web Locks.');
@@ -73,13 +73,14 @@ export function createDiaryStore(options = {}) {
       };
       checkSource();
       if (text === null) throw new Error('Копия до переноса недоступна.');
-      // Both sources must pass the strict external importer, including the limits
-      // on the normalized export. Only the immutable input is trusted on confirm.
-      const workouts = parseBackup(text);
+      // Only the separate file recovery flow can use the bounded historical
+      // reader. Recheck the immutable source under the lock on confirmation.
+      const read = historical && !localCopy ? historicalWorkouts : parseBackup;
+      const workouts = read(text);
       if (!workouts.length) throw new Error('В этой копии нет тренировок для восстановления.');
       const source = JSON.parse(text);
       checkDiaryLimits(measureDiary(workouts, source.workouts, diaryState(source.workouts, id, source.version)));
-      backupBlob(workouts);
+      if (read === parseBackup) backupBlob(workouts);
       const target = await recoveryTarget(options);
       let used = false;
       return {
@@ -93,7 +94,7 @@ export function createDiaryStore(options = {}) {
             checkSource();
             // The existing active marker is already the intended final value.
             // Commit its ID with the rows. No cross-storage switch or gap on restart.
-            await copyDiaryToEmptyDatabase(options, source, parseBackup(text), id, checkSource, null, target);
+            await copyDiaryToEmptyDatabase(options, source, read(text), id, checkSource, null, target);
             checkSource();
             return active.afterRecovery();
           });

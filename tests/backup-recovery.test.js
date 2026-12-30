@@ -49,7 +49,11 @@ async function openSettings(t, initial, { webLocks = true, searchTimers = false,
       removeEventListener(type, listener) { if (this.listeners[type] === listener) delete this.listeners[type]; },
       classList: { add() {}, remove() {} }, append(child) { this.lastElementChild = child; }, remove() {}, setAttribute() {}, replaceChildren() {},
       dataset: {}, children: [], validity: {}, value: '', isConnected: true, focus() {}, insertAdjacentHTML() {},
-      showModal() {}, close() {}, querySelector: select, querySelectorAll: () => [],
+      showModal() {
+        // A new dialog replaces the previous confirmation button in the browser.
+        const button = select('#modal-root').innerHTML.match(/id="confirm-import"[^>]*>/);
+        if (button) select('#confirm-import').disabled = button[0].includes('disabled');
+      }, close() {}, querySelector: select, querySelectorAll: () => [],
       click() { downloads.push({ name: this.download, blob: this.href }); },
     };
   }
@@ -81,6 +85,7 @@ async function openSettings(t, initial, { webLocks = true, searchTimers = false,
   return {
     downloads, writes, storage, click, select, html: () => select('#modal-root').innerHTML,
     preview: (file = new Blob([valid])) => select('#import-file').listeners.change({ target: { files: [file] } }),
+    history: file => select('#history-file').listeners.change({ target: { files: [file] } }),
     consent(checked) {
       const checkbox = select('#confirm-empty-import');
       checkbox.checked = checked;
@@ -165,6 +170,40 @@ test('diary search cancels pending updates on navigation and keeps the query on 
   window.listeners.hashchange();
   assert.match(ui.select('#app').innerHTML, /id="diary-search"[^>]*value="нет совпадений"/);
   assert.match(ui.select('#app').innerHTML, /Таких записей пока нет/);
+});
+
+async function diaryMarkerRow(t, mode, timeCs) {
+  const entry = (id, date, time) => validateWorkout({ ...workout, id, date,
+    blocks: [{ id: 'b', title: 'Серия', rounds: 2, exercises: [{
+      id: 'e', distance: 50, repeats: 2, style: 'freestyle', technique: '', description: '',
+      plannedTimeCs: 3200, resultMode: mode, results: time === null ? [] : [{
+        id: 'r', timeCs: time, round: mode === 'each' ? 2 : null, repeat: mode === 'each' ? 2 : null,
+      }],
+    }] }],
+  });
+  const ui = await openSettings(t, backupJSON([entry('prior', '2020-01-01', 4000), entry('target', '2020-01-02', timeCs)]));
+  const row = ui.select('#app').innerHTML.split('class="diary-entry"').find(html => html.includes('data-id="target"'));
+  assert.ok(row);
+  return row;
+}
+
+test('diary marker: a personal best shows only the trophy', async t => {
+  const row = await diaryMarkerRow(t, 'best', 3999);
+  assert.match(row, /class="record-marker" aria-label="Личный рекорд"/);
+  assert.doesNotMatch(row, /time-marker|Есть замеры времени/);
+});
+
+for (const mode of ['best', 'each']) {
+  test('diary marker: a saved time without a record shows only the stopwatch in ' + mode, async t => {
+    const row = await diaryMarkerRow(t, mode, 4100);
+    assert.match(row, /class="workout-title-icons"><span class="time-marker"[^>]*title="Есть замеры времени"[^>]*><svg/);
+    assert.doesNotMatch(row, /record-marker|Личный рекорд/);
+  });
+}
+
+test('diary marker: planned time alone shows neither icon', async t => {
+  const row = await diaryMarkerRow(t, 'each', null);
+  assert.doesNotMatch(row, /record-marker|time-marker|workout-title-icons/);
 });
 
 test('diary renders exercises on first opening only and searches unrendered exercises', async t => {
@@ -979,6 +1018,84 @@ function historicalWorkout(rounds) {
     ] },
   ] };
 }
+
+test('historical file needs explicit confirmation, survives reopening and a second emergency restore', async t => {
+  const ui = await openSettings(t, valid);
+  const old = historicalWorkout(10001);
+  old.blocks[0].exercises[0].extra = { watch: 'test' };
+  const source = backupJSON([old, workout]);
+  const expected = readWorkouts({ getItem: () => source });
+  const file = new File([source], '<img src=x>.json');
+  await ui.preview(file);
+  assert.match(ui.select('#import-error').textContent, /10 000/);
+  await ui.history(file);
+  assert.doesNotMatch(ui.html(), /<img|id="confirm-import"/);
+  assert.match(ui.html(), /10\s001.*лимит 10\s000/);
+  await ui.select('#history-proceed').onclick();
+  assert.match(ui.html(), /полностью заменит текущий дневник/);
+  await ui.click('settings');
+  assert.equal(ui.storage.raw, valid);
+  assert.deepEqual(ui.writes, []);
+  await ui.history(file);
+  await ui.select('#history-proceed').onclick();
+  assert.deepEqual(ui.writes, []);
+  await ui.confirm();
+  assert.deepEqual(readWorkouts(ui.storage), expected);
+  assert.equal(ui.writes.length, 1);
+  await ui.click('settings');
+  await ui.click('export');
+  assert.deepEqual(ui.downloads, []);
+  await ui.click('export-raw');
+  const copy = ui.downloads[0].blob;
+  assert.throws(() => parseBackup(ui.storage.raw), /10 000/);
+  await ui.preview(new Blob([valid]));
+  await ui.confirm();
+  assert.deepEqual(readWorkouts(ui.storage), [workout]);
+  await ui.click('settings');
+  await ui.history(copy);
+  await ui.select('#history-proceed').onclick();
+  await ui.confirm();
+  assert.deepEqual(readWorkouts(ui.storage), expected);
+});
+
+test('historical review is paged and download-only beyond its safe budget', async t => {
+  const ui = await openSettings(t, valid);
+  const file = new Blob([backupJSON(Array.from({ length: 9 }, (_, n) =>
+    ({ ...historicalWorkout(1_000_000_000), id: 'id' + n, title: '<b>old</b>' })))]);
+  await ui.history(file);
+  assert.match(ui.html(), /Только просмотр/);
+  assert.match(ui.html(), /50 м · Кроль · 0:38\.71/);
+  assert.doesNotMatch(ui.html(), /<b>old|history-proceed|confirm-import|№ 9/);
+  ui.select('#history-next').onclick();
+  assert.match(ui.html(), /№ 9/);
+  ui.select('#history-source').onclick();
+  assert.equal(await ui.downloads[0].blob.text(), await file.text());
+  assert.equal(ui.storage.raw, valid);
+  assert.deepEqual(ui.writes, []);
+});
+
+test('historical recovery rejects unsafe JSON, stale previews and quota failure without replacing local data', async t => {
+  const ui = await openSettings(t, valid);
+  const file = new Blob([backupJSON([historicalWorkout(10001)])]);
+  await ui.history(new Blob(['{"constructor":0}']));
+  assert.match(ui.select('#import-error').textContent, /запрещённое/);
+  assert.doesNotMatch(ui.html(), /history-proceed|confirm-import/);
+  await ui.history(file);
+  await ui.select('#history-proceed').onclick();
+  const newer = backupJSON([{ ...workout, comment: 'newer' }]);
+  ui.storage.raw = newer;
+  await ui.confirm();
+  assert.match(ui.select('#import-confirm-error').textContent, /изменился/);
+  assert.equal(ui.storage.raw, newer);
+  await ui.click('settings');
+  await ui.history(file);
+  await ui.select('#history-proceed').onclick();
+  ui.storage.setItem = () => { throw new DOMException('Full', 'QuotaExceededError'); };
+  await ui.confirm();
+  assert.match(ui.select('#import-confirm-error').textContent, /недостаточно места/);
+  assert.equal(ui.storage.raw, newer);
+  assert.deepEqual(ui.writes, []);
+});
 
 test('export stops at 10 001 executions and emergency download preserves the exact source without Web Locks', async t => {
   const raw = '  ' + backupJSON([workout, historicalWorkout(10001)], { compact: true }) + '\n';

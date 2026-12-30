@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { backupJSON, copyWorkout, parseBackup, totalDistance } from '../src/domain.js';
+import { backupJSON, copyWorkout, historicalWorkouts, inspectHistoricalBackup, parseBackup, totalDistance } from '../src/domain.js';
 import { applyWorkoutChange, parseStoredWorkouts } from '../src/storage.js';
 
 const result = { id: 'r', round: 1, repeat: 1, timeCs: 3871 };
@@ -11,6 +11,75 @@ const workout = { id: 'w', date: '2020-01-01', createdAt: '2020-01-01T10:00:00Z'
   title: '', comment: '', blocks: [block] };
 const read = blocks => parseBackup(backupJSON([{ ...workout, blocks }]))[0];
 const raw = fields => JSON.stringify({ version: 4, workouts: [{ ...workout, ...fields }] });
+
+test('historical review preserves the external JSON and arithmetic barriers even after a limit is exceeded', () => {
+  const old = { ...block, rounds: 10001 };
+  const source = raw({ blocks: [old] });
+  for (const value of [
+    source.slice(0, -1), source.replace('"w"', '"w","id":"z"'),
+    source.replace('"w"', '"w","\\u005f_proto__":{}'),
+    source.replace('"w"', '"w","extra":' + '['.repeat(32) + '0' + ']'.repeat(32)),
+    source.replace('10001', '10001.00000000000001'), source.replace('10001', '1e999'),
+    source.replace('3871', '0'), source.replace('"r"', '"b"'),
+    source.replace('10001', String(Number.MAX_SAFE_INTEGER)),
+    raw({ blocks: [old, { ...block, id: 'x', exercises: 'wrong' }] }),
+    backupJSON([workout, workout]), raw({ blocks: Array(1025).fill(old) }),
+  ]) assert.throws(() => inspectHistoricalBackup(value));
+  assert.throws(() => inspectHistoricalBackup(raw({})), /обычный импорт/);
+  assert.throws(() => parseBackup(source), /10 000/);
+  assert.equal(historicalWorkouts(source)[0].blocks[0].rounds, 10001);
+  assert.equal(historicalWorkouts(source.replace('"version":4', '"version":3'))[0].blocks[0].rounds, 10001);
+});
+
+test('historical budget is shared across entries and never expands virtual executions', () => {
+  const entry = (id, rounds) => ({ ...workout, id, blocks: [{ ...block, rounds }] });
+  const pair = rounds => backupJSON([entry('first', 11000), entry('last', rounds)]);
+  assert.equal(historicalWorkouts(pair(11000)).length, 2);
+  assert.throws(() => historicalWorkouts(pair(11001)), /общий запас/);
+  const enormous = backupJSON([entry('old', 10_000_000_000)]);
+  const preview = inspectHistoricalBackup(enormous);
+  assert.equal(preview.issues[0].details[0].count, 10_000_000_000);
+  assert.ok(preview.reason);
+  assert.throws(() => historicalWorkouts(enormous), /общий запас/);
+  assert.throws(() => historicalWorkouts(raw({ title: ' untrimmed ', blocks: [{ ...block, rounds: 10001 }] })), /изменит/);
+});
+
+test('historical review cannot write a legacy conversion that would discard fields or remap a timed round', () => {
+  const old = { id: 'legacy', date: workout.date, createdAt: workout.createdAt, title: '', comment: '',
+    exercises: Array.from({ length: 257 }, (_, n) => ({
+      id: 'old-' + n, distance: 50, style: 'freestyle', timed: true, result: 37, description: '', extra: n,
+    })) };
+  const v2 = JSON.stringify({ version: 2, workouts: [old] });
+  assert.throws(() => parseBackup(v2), /256 блоков/);
+  assert.equal(inspectHistoricalBackup(v2).issues[0].details[0].count, 257);
+  assert.throws(() => historicalWorkouts(v2), /изменит/);
+  const legacy = { ...exercise, resultMode: 'rounds', results: [{ id: 'time', round: 37, timeCs: 3871 }] };
+  const v3 = JSON.stringify({ version: 3, workouts: [{ ...workout, blocks: [{ ...block, rounds: 10001, exercises: [legacy] }] }] });
+  assert.throws(() => historicalWorkouts(v3), /изменит/);
+  legacy.results.push({ id: 'second', round: 12, timeCs: 3849 });
+  const multiple = JSON.stringify({ version: 3, workouts: [{ ...workout, blocks: [{ ...block, rounds: 10001, exercises: [legacy] }] }] });
+  assert.deepEqual(historicalWorkouts(multiple)[0].blocks[0].exercises[0].results,
+    legacy.results.map(item => ({ ...item, repeat: null })));
+});
+
+test('historical review reports all four excesses and keeps each nested result intact', () => {
+  const blocks = Array.from({ length: 257 }, (_, i) => ({
+    ...block, id: 'b' + i, rounds: i === 0 ? 4750 : 1,
+    exercises: [0, 1].map(j => ({
+      ...exercise, id: 'e' + i + '_' + j, repeats: i === 0 ? 1 : 2,
+      results: [1, 2].map(n => ({ ...result, id: 'r' + i + '_' + j + '_' + n,
+        round: i === 0 ? n : 1, repeat: i === 0 ? 1 : n, split: [1201, 1302] })),
+    })),
+  }));
+  const text = raw({ blocks });
+  const preview = inspectHistoricalBackup(text);
+  const counts = preview.issues[0].details.map(d => [d.count, d.limit]).sort((a, b) => a[1] - b[1]);
+  assert.deepEqual(counts, [[257, 256], [514, 512], [1028, 1024], [10524, 10000]]);
+  const restored = historicalWorkouts(text);
+  assert.deepEqual(restored[0].blocks[256].exercises[1].results, blocks[256].exercises[1].results);
+  assert.deepEqual(historicalWorkouts(backupJSON(restored)), restored);
+  assert.throws(() => parseBackup(text), /256 блоков/);
+});
 
 test('JSON preflight handles escaped keys, duplicate fields and literal text separately', () => {
   for (const key of ['__proto__', 'constructor', 'prototype', 'proto', '\\u005f_proto__', 'constr\\u0075ctor']) {

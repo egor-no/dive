@@ -1,4 +1,4 @@
-import { parseBackup, totalDistance } from './domain.js';
+import { formatCentiseconds, inspectHistoricalBackup, parseBackup, STYLES, totalDistance } from './domain.js';
 import { BackupCompatibilityError, measureDiary } from './storage.js';
 import { ARCHIVE_BYTES, MIB, MAX_BACKUP_MIB, SNAPSHOT_LIMIT, SNAPSHOT_BYTES, archiveWarning, checkBackupSize, checkDiaryLimits, diaryWarning } from './storage-limits.js';
 import { TRASH_DAYS } from './workout-trash.js';
@@ -75,6 +75,8 @@ export function createBackupUI({ store, diary, persist, modalRoot, openModal, cl
       <div data-backup-controls="settings">${backupControls(false)}</div>
       ${recovery && store.getPreMigrationSource() !== null ? `<div class="settings-item"><div><h3>Копия до переноса</h3><p>Проверим копию и убедимся, что база пуста.</p></div><button class="button secondary small" id="recover-local">Проверить копию</button></div>` : ''}
       <div class="settings-item"><div><h3>Восстановление из файла</h3><p>JSON до ${MAX_BACKUP_MIB} МиБ. ${recovery ? 'Восстановление возможно только в пустую или отсутствующую базу.' : 'Перед заменой покажем состав копии.'}</p></div><button class="button secondary small" data-action="choose-import" ${diary.demo ? 'disabled' : ''}>${icon('upload')}${recovery ? 'Выбрать файл' : 'Импорт'}</button><input id="import-file" type="file" accept=".json,application/json" hidden></div>
+      ${diary.demo ? '' : `<div class="settings-item"><div><h3>Исторический дневник</h3><p>Если обычный импорт отклоняет старую копию из-за числа блоков, упражнений, замеров или повторов, проверьте её отдельно.</p></div>
+        <button type="button" class="button secondary small" id="choose-history">Проверить JSON</button><input id="history-file" type="file" accept=".json,application/json" hidden></div>`}
       <div id="import-error" class="form-error" role="alert" hidden></div>
       <div class="settings-item" id="device-storage"><div><h3>Хранилище браузера</h3>
         <p role="status">Проверяем режим хранения…</p><p class="site-usage"></p></div>
@@ -95,22 +97,88 @@ export function createBackupUI({ store, diary, persist, modalRoot, openModal, cl
       try { await previewRecovery(); }
       catch (error) { showError(errorBox, recoveryError(error)); }
     });
-    document.querySelector('#import-file').addEventListener('change', async event => {
+    document.querySelector('#import-file').addEventListener('change', event => readFile(event, false));
+    if (!diary.demo) {
+      document.querySelector('#choose-history').onclick = () => document.querySelector('#history-file').click();
+      document.querySelector('#history-file').addEventListener('change', event => readFile(event, true));
+    }
+    async function readFile(event, historical) {
       const file = event.target.files[0];
       if (!file) return;
       try {
         checkBackupSize(file.size);
         const expectedRevision = diary.revision;
-        if (!recovery && expectedRevision === undefined) throw new Error('Нет доступа к дневнику. Проверьте разрешения браузера и откройте приложение заново.');
+        if (!historical && !recovery && expectedRevision === undefined) throw new Error('Нет доступа к дневнику. Проверьте разрешения браузера и откройте приложение заново.');
         const bytes = await file.arrayBuffer();
         let text;
         try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
         catch { throw new Error('Не удалось прочитать файл. Нужен JSON в кодировке UTF-8.'); }
+        if (!errorBox.isConnected) return;
+        if (historical) return showHistory(text, file, expectedRevision, recovery);
         if (recovery) return await previewRecovery(text, file.size, file.name);
         const pendingImport = parseBackup(text, getToday());
         if (errorBox.isConnected) showImportPreview(pendingImport, expectedRevision, null, file.size);
       } catch (error) { showError(errorBox, recovery ? recoveryError(error) : error); event.target.value = ''; }
-    });
+    }
+  }
+
+  function showHistory(text, file, expectedRevision, recovery) {
+    const { workouts, issues, version, reason } = inspectHistoricalBackup(text, getToday());
+    let blocked = reason;
+    if (!blocked) {
+      try { checkDiaryLimits(measureDiary(workouts)); }
+      catch (error) { blocked = error.message; }
+    }
+    if (!blocked && diary.readOnlyMessage) blocked = diary.readOnlyMessage;
+    if (!blocked && !recovery && (diary.storageError || diary.oversized || expectedRevision === undefined)) {
+      blocked = 'Сначала проверьте состояние текущего дневника. Замена недоступна.';
+    }
+    const pageSize = 8;
+    function showPage(start) {
+      const visible = issues.slice(start, start + pageSize);
+      const rows = visible.map(({ index, details }) => {
+        const w = workouts[index];
+        const counts = details.map(d => `${esc(d.label)} — ${number(d.count)} (лимит ${number(d.limit)})`).join('<br>');
+        // Inspect only explicit records. Never expand rounds or invoke reports.
+        const times = [];
+        if (blocked) {
+          outer: for (const block of w.blocks) for (const exercise of block.exercises) {
+            for (const result of exercise.results) {
+              if (times.length === 8) break outer;
+              times.push(`${exercise.distance} м · ${esc(STYLES[exercise.style])} · ${formatCentiseconds(result.timeCs)}`);
+            }
+          }
+        }
+        return `<p><strong>№ ${index + 1} · ${esc(w.date)} · ${esc(w.title || w.id)}</strong><br>${counts}</p>
+          ${times.length ? `<details><summary>Первые замеры (до 8)</summary>${times.join('<br>')}</details>` : ''}`;
+      }).join('');
+      openModal('Исторический дневник', `<p class="modal-subtitle">${esc(file.name || 'JSON')} · v${version} · тренировок: ${number(workouts.length)} · с превышениями: ${number(issues.length)}</p>
+        <div class="settings-footnote">${rows}</div>
+        ${start ? '<button class="text-link" id="history-prev">Назад</button>' : ''}
+        ${start + pageSize < issues.length ? '<button class="text-link" id="history-next">Следующие превышения →</button>' : ''}
+        <p class="import-warning">${blocked ? '<strong>Только просмотр.</strong> ' + esc(blocked) + ' Дневник не изменён. Сохраните файл для последующего восстановления.'
+          : 'Можно восстановить весь дневник без сокращения программы. Пока есть превышения, для повторного переноса понадобится аварийная копия и этот режим.'}</p>
+        <button class="text-link" id="history-source">Скачать исходный файл без изменений</button>
+        <div id="history-error" class="form-error" role="alert" hidden></div>
+        <div class="modal-actions"><button class="button secondary" data-action="settings">Отмена</button>
+          ${blocked ? '' : '<button class="button primary" id="history-proceed">К подтверждению</button>'}</div>`);
+      if (start) document.querySelector('#history-prev').onclick = () => showPage(start - pageSize);
+      if (start + pageSize < issues.length) document.querySelector('#history-next').onclick = () => showPage(start + pageSize);
+      document.querySelector('#history-source').onclick = () => download(file, 'nyrok-history.json');
+      if (blocked) return;
+      const proceed = document.querySelector('#history-proceed');
+      proceed.onclick = async () => {
+        proceed.disabled = true;
+        try {
+          const target = recovery ? await store.previewRecovery(text, { historical: true }) : null;
+          if (!proceed.isConnected) return;
+          showImportPreview(target ? target.workouts : workouts, expectedRevision, null, file.size, target, file.name, true);
+        } catch (error) {
+          if (proceed.isConnected) showError(document.querySelector('#history-error'), recoveryError(error));
+        }
+      };
+    }
+    showPage(0);
   }
 
   async function showSnapshots() {
@@ -150,7 +218,7 @@ export function createBackupUI({ store, diary, persist, modalRoot, openModal, cl
     return error;
   }
 
-  function showImportPreview(pendingImport, expectedRevision, snapshot = null, fileBytes = 0, recovery = null, filename = '') {
+  function showImportPreview(pendingImport, expectedRevision, snapshot = null, fileBytes = 0, recovery = null, filename = '', historical = false) {
     const usage = measureDiary(pendingImport);
     if (!snapshot) checkDiaryLimits(usage);
     const warning = diaryWarning({ ...usage, backup: Math.max(usage.backup, fileBytes) });
@@ -168,7 +236,8 @@ export function createBackupUI({ store, diary, persist, modalRoot, openModal, cl
         <section><h3>Текущий дневник</h3><div id="import-current">${importSummary(diary.storageError ? null : diary.workouts)}</div></section>
         <section><h3>${snapshot ? 'Выбранный снимок' : 'Копия из файла'}</h3>${importSummary(pendingImport)}</section>
       </div>`;
-    openModal('Восстановить дневник?', `${summary}
+    openModal(historical ? 'Восстановить исторический дневник?' : 'Восстановить дневник?', `${summary}
+      ${historical ? '<p class="import-warning">Превышения сохранятся. Не удаляйте исходный файл. Для переноса используйте аварийный экспорт.</p>' : ''}
       ${warning ? `<p class="import-warning" role="status">${esc(warning)}</p>` : ''}
       ${recovery ? '' : `<div data-backup-controls="import">${backupControls(true)}</div>`}
       ${empty ? `<div class="form-error import-empty" id="empty-import-warning" ${confirmEmpty ? '' : 'hidden'}><p><strong>Резервная копия пуста.</strong> При замене будут удалены все данные текущего дневника.</p>
@@ -178,6 +247,10 @@ export function createBackupUI({ store, diary, persist, modalRoot, openModal, cl
     const consent = empty ? document.querySelector('#confirm-empty-import') : null;
     if (consent) consent.addEventListener('change', () => { confirm.disabled = !consent.checked; });
     confirm.addEventListener('click', async () => {
+      if (historical) {
+        if (confirm.disabled || !confirm.isConnected) return;
+        confirm.disabled = true;
+      }
       if (empty && (confirmEmpty || diary.storageError || diary.workouts.length) && !consent?.checked) return;
       try {
         if (recovery) {
@@ -201,7 +274,7 @@ export function createBackupUI({ store, diary, persist, modalRoot, openModal, cl
         const controls = modalRoot.querySelector('[data-backup-controls]');
         if (!controls) return;
         controls.innerHTML = `<p class="import-warning" role="alert"><strong>Обычный экспорт остановлен.</strong>
-          ${esc(error.message)} Скачайте исходные данные. Для восстановления может потребоваться ручная обработка.
+          ${esc(error.message)} Скачайте исходные данные. Для проверки превышений используйте «Исторический дневник».
           Не очищайте данные браузера и не заменяйте дневник. ${sourceNotice}</p>
           <button class="text-link" data-action="export-raw">${icon('download')}Скачать аварийную копию</button>`;
         return;

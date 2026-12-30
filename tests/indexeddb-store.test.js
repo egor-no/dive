@@ -10,6 +10,7 @@ import { createServer } from 'node:http';
 import { isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pageGuard, temporaryProfile, testOrigin } from './browser-sandbox.js';
+import { launchTestBrowser } from './offline-browser.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { securityHeaders, serve } from '../scripts/server.mjs';
 
@@ -52,7 +53,7 @@ async function runBrowserCases(t, suite, group = 'cases') {
   // including on Windows where Edge may restart in another process.
   const profile = await temporaryProfile();
   const cookie = 'nyrok-' + randomUUID() + '=' + randomUUID();
-  let child, server, timeout, pending, firstRun, origin, token, entry, verified, launched;
+  let child, controlled, server, timeout, pending, firstRun, origin, token, entry, verified, launched;
   const page = () => `<!doctype html><meta charset="utf-8">${standalone ? '' : '<img src="/wait">'}<script type="module">
     const results = [];
     try {
@@ -85,6 +86,7 @@ async function runBrowserCases(t, suite, group = 'cases') {
     clearTimeout(timeout);
     server.close();
     server.closeAllConnections();
+    await controlled?.close();
     await delay(1200);
     if (child?.pid && child.exitCode === null && child.signalCode === null) {
       const exit = once(child, 'exit');
@@ -150,17 +152,20 @@ async function runBrowserCases(t, suite, group = 'cases') {
       for await (const chunk of req) body += chunk;
       // Start a second process only after the first has exited. Keep the same
       // disposable origin and profile so the test exercises durable storage.
+      res.end();
+      pending?.writeHead(204).end();
       if (suite === 'recovery-restart' && !firstRun) {
         firstRun = JSON.parse(body);
         if (firstRun.length !== 1 || firstRun[0].error) done(body);
-        else child.once('exit', code => {
-          if (code) return;
+        else {
+          // Edge can remain alive after --dump-dom. Use the same verified
+          // graceful shutdown and zero exit-code check as the offline tests.
+          await controlled.close();
+          controlled = null;
           clearTimeout(timeout);
-          launch().catch(fail);
-        });
+          await launch();
+        }
       } else done(body);
-      res.end();
-      pending?.writeHead(204).end();
     }
     server.on('error', fail);
     server.listen(0, '127.0.0.1', () => launch().catch(fail));
@@ -170,11 +175,21 @@ async function runBrowserCases(t, suite, group = 'cases') {
       token = randomUUID();
       entry = '/?run=' + token + (firstRun ? '&restart' : '');
       await profile.verify();
+      const restart = Boolean(firstRun);
+      timeout = setTimeout(() => {
+        const stage = !launched ? 'starting' : !verified ? 'verifying profile'
+          : firstRun && !restart ? 'waiting for first browser exit' : 'waiting for results';
+        fail(new Error(`${suite}/${group} test timeout (${restart ? 'restart' : 'initial'}: ${stage})`));
+      }, 45000);
+      if (suite === 'recovery-restart') {
+        controlled = await launchTestBrowser(browser, profile);
+        await controlled.call('Target.createTarget', { url: origin + entry });
+        return;
+      }
       // Card rendering waits for document.fonts.ready, so let the CSP page finish loading.
       child = spawn(browser, ['--headless=new', '--enable-automation', ...(standalone ? [] : ['--dump-dom']), '--no-first-run', '--no-default-browser-check',
         '--disable-background-networking', '--disable-sync', '--disable-extensions', '--disable-gpu',
         '--user-data-dir=' + profile.path, '--profile-directory=' + profile.directory, origin + entry], { windowsHide: true, stdio: 'ignore' });
-      timeout = setTimeout(() => fail(new Error(suite + '/' + group + ' test timeout')), 45000);
       child.on('error', fail);
       child.on('exit', code => { if (code) fail(new Error('Browser exited before reporting: ' + code)); });
     }
